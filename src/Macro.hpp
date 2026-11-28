@@ -17,7 +17,13 @@ namespace echo {
         int button = 1;        // 1 = jump, 2 = left, 3 = right (platformer)
         bool down = false;
         bool player2 = false;
-        float frac = 0.f;      // sub-tick offset (0..1 of a tick); only used by the window counter
+    };
+
+    // A press and the release that ends it. `release` is Click::kNone when the button is never let go.
+    struct Click {
+        static constexpr size_t kNone = SIZE_MAX;
+        size_t press = 0;
+        size_t release = kNone;
     };
 
     class Macro {
@@ -27,6 +33,17 @@ namespace echo {
         std::vector<Input> inputs;
 
         void clear();
+
+        // ---- click editing (used by the editor) ----
+        // Pairs presses with their releases, in press order.
+        std::vector<Click> clicks() const;
+        void sortInputs();
+        // `n` is an index into clicks(). All of these return false when nothing changed.
+        bool moveClick(size_t n, int delta);          // moves the press and its release together
+        bool changeHold(size_t n, int delta);         // moves only the release (min. 1 tick after the press)
+        bool deleteClick(size_t n);
+        bool toggleClickPlayer(size_t n);
+        void addClick(uint32_t tick, uint32_t hold, bool player2 = false, int button = 1);
 
         // Removes every input recorded on `frame` or later.
         void truncateFrom(uint32_t frame);

@@ -1,6 +1,8 @@
 #include "Echo.hpp"
 #include "EchoPopup.hpp"
-#include "Window.hpp"
+#include "Pathfinder.hpp"
+#include "Sim.hpp"
+#include "Visuals.hpp"
 
 #include <Geode/Geode.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
@@ -21,29 +23,6 @@ using namespace geode::prelude;
 using namespace echo;
 
 namespace {
-    // Window size bands (in physics ticks) for the band counter HUD.
-    struct Band { int lo, hi; char const* label; ccColor3B color; };
-    constexpr int kBandCount = 10;
-    Band const kBands[kBandCount] = {
-        {0, 1, "0-1", {255, 70, 70}},
-        {2, 2, "2:", {255, 170, 60}},
-        {3, 3, "3:", {255, 240, 90}},
-        {4, 4, "4:", {255, 255, 255}},
-        {5, 6, "5-6:", {120, 255, 110}},
-        {7, 8, "7-8:", {90, 170, 255}},
-        {9, 12, "9-12:", {130, 120, 255}},
-        {13, 16, "13-16:", {190, 130, 255}},
-        {17, 24, "17-24:", {255, 130, 230}},
-        {25, 100000, "25+:", {255, 130, 130}},
-    };
-
-    int bandOf(int frames) {
-        for (int i = 0; i < kBandCount; ++i) {
-            if (frames >= kBands[i].lo && frames <= kBands[i].hi) return i;
-        }
-        return kBandCount - 1;
-    }
-
     // real-time click log for the CPS / Clicks labels
     std::deque<double> g_clicks;
     int g_clickCount = 0;
@@ -80,11 +59,20 @@ class $modify(EchoGameLayer, GJBaseGameLayer) {
         if (State::isActiveLayer(this)) {
             s.advanceClock(this);
 
+            if (sim::running()) {
+                // Pathfinder / trajectory: set the button to the state wanted for this tick
+                bool holding = m_player1 && m_player1->m_holdingButtons[1];
+                if (holding != sim::wanted()) {
+                    s.injecting = true;
+                    GJBaseGameLayer::handleButton(sim::wanted(), 1, true);
+                    s.injecting = false;
+                    sim::noteApplied(s.curTick, s.curSub, sim::wanted());
+                }
+            }
+
             if (s.mode == Mode::Replay) {
                 auto const& inputs = s.macro.inputs;
                 s.injecting = true;
-                float splitFrac = 0.f;
-                std::vector<Input> late;   // sub-tick inputs of the window counter
                 while (s.playIndex < inputs.size()) {
                     auto const& in = inputs[s.playIndex];
                     bool due = in.frame < s.curTick || (in.frame == s.curTick && in.sub <= s.curSub);
@@ -92,23 +80,7 @@ class $modify(EchoGameLayer, GJBaseGameLayer) {
                         break;
                     }
                     s.playIndex++;
-                    if (in.frac > 0.f) {
-                        late.push_back(in);
-                        splitFrac = in.frac;
-                    }
-                    else {
-                        GJBaseGameLayer::handleButton(in.down, in.button, !in.player2);
-                    }
-                }
-                if (!late.empty()) {
-                    // run part of the tick, press the button, then run the rest (click between frames)
-                    GJBaseGameLayer::processCommands(dt * splitFrac, true, false);
-                    for (auto const& in : late) {
-                        GJBaseGameLayer::handleButton(in.down, in.button, !in.player2);
-                    }
-                    s.injecting = false;
-                    GJBaseGameLayer::processCommands(dt * (1.f - splitFrac), isHalfTick, isLastTick);
-                    return;
+                    GJBaseGameLayer::handleButton(in.down, in.button, !in.player2);
                 }
                 s.injecting = false;
             }
@@ -120,12 +92,12 @@ class $modify(EchoGameLayer, GJBaseGameLayer) {
     void handleButton(bool down, int button, bool isPlayer1) {
         auto& s = State::get();
 
-        // real touches are ignored while the window counter is simulating
-        if (WindowCounter::get().active && !s.injecting) {
+        // while the Pathfinder drives the level, real input is ignored
+        if (!s.injecting && !sim::running() && Pathfinder::get().active() && State::isActiveLayer(this)) {
             return;
         }
 
-        if (down && State::isActiveLayer(this)) {
+        if (down && !sim::running() && State::isActiveLayer(this)) {
             if (g_clickCount == 0) {
                 g_firstClick = nowSec();
             }
@@ -133,7 +105,7 @@ class $modify(EchoGameLayer, GJBaseGameLayer) {
             g_clickCount++;
         }
 
-        if (State::isActiveLayer(this) && !s.injecting) {
+        if (State::isActiveLayer(this) && !s.injecting && !sim::running()) {
             if (s.mode == Mode::Replay) {
                 if (Mod::get()->getSettingValue<bool>("ignore-input")) {
                     return;
@@ -179,24 +151,16 @@ class $modify(EchoGameLayer, GJBaseGameLayer) {
         GJBaseGameLayer::toggleFlipped(flip, noEffects);
     }
 
-    void probeStep() {
-        float warp = m_gameState.m_timeWarp;
-        if (!(warp > 0.f)) {
-            warp = 1.f;
-        }
-        m_extraDelta = 0.0;
-        GJBaseGameLayer::update((1.f / 240.f) * 1.0001f / warp);
-        m_extraDelta = 0.0;
-    }
-
     void update(float dt) {
         auto& s = State::get();
 
-        auto& wc = WindowCounter::get();
-        if ((wc.armed || wc.active) && State::isActiveLayer(this)) {
-            if (auto pl = PlayLayer::get()) {
-                wc.pump(pl, [this]() { this->probeStep(); });
-            }
+        // a simulated tick (Pathfinder / trajectory): run the real update
+        if (sim::running()) {
+            GJBaseGameLayer::update(dt);
+            return;
+        }
+        // while the Pathfinder searches, the game is driven from the scheduler hook instead
+        if (Pathfinder::get().active() && State::isActiveLayer(this)) {
             return;
         }
 
@@ -223,6 +187,10 @@ class $modify(EchoGameLayer, GJBaseGameLayer) {
 
 class $modify(EchoPlayLayer, PlayLayer) {
     void resetLevel() {
+        // ignore the game's own delayed respawn while the Pathfinder is running
+        if (Pathfinder::get().active() && !Pathfinder::get().resetAllowed()) {
+            return;
+        }
         PlayLayer::resetLevel();
 
         auto& s = State::get();
@@ -237,8 +205,8 @@ class $modify(EchoPlayLayer, PlayLayer) {
     }
 
     void levelComplete() {
-        if (WindowCounter::get().active) {
-            WindowCounter::get().probeDone = true;
+        if (sim::running()) {
+            sim::flagCompleted();
             return;
         }
         PlayLayer::levelComplete();
@@ -246,7 +214,8 @@ class $modify(EchoPlayLayer, PlayLayer) {
     }
 
     void onQuit() {
-        WindowCounter::get().stop(false, false);
+        Pathfinder::get().abort();
+        visuals::clearAll();
         State::get().onLevelEnd(true);
         PlayLayer::onQuit();
     }
@@ -263,12 +232,6 @@ class $modify(EchoPlayLayer, PlayLayer) {
         unsigned fpsF0 = 0;
         double fps = 0.0;
         std::string lastInfo;
-        CCNode* bandNode = nullptr;
-        CCLabelBMFont* bandNames[10] = {};
-        CCLabelBMFont* bandCounts[10] = {};
-        CCLabelBMFont* msLabel = nullptr;
-        CCLabelBMFont* hzLabel = nullptr;
-        CCNode* markerNode = nullptr;
     };
 
     CCLabelBMFont* makeLabel(char const* text, CCNode* parent, CCPoint pos, float scale) {
@@ -287,9 +250,6 @@ class $modify(EchoPlayLayer, PlayLayer) {
         State::get().resetClock();
         if (m_level) {
             State::get().levelName = std::string(m_level->m_levelName);
-        }
-        if (!WindowCounter::get().results.empty()) {
-            WindowCounter::get().markersDirty = true;
         }
 
         // labels live in the same node as the percentage label, right below it
@@ -325,45 +285,6 @@ class $modify(EchoPlayLayer, PlayLayer) {
         (m_uiLayer ? static_cast<CCNode*>(m_uiLayer) : static_cast<CCNode*>(this))->addChild(info, 50);
         m_fields->info = info;
 
-        // band counter (left) and ms / Hz readout (top right)
-        auto* ui = m_uiLayer ? static_cast<CCNode*>(m_uiLayer) : static_cast<CCNode*>(this);
-        float winW = CCDirector::get()->getWinSize().width;
-        float winH = CCDirector::get()->getWinSize().height;
-        auto bands = CCNode::create();
-        bands->setVisible(false);
-        ui->addChild(bands, 50);
-        m_fields->bandNode = bands;
-        for (int i = 0; i < kBandCount; ++i) {
-            float y = winH - 125.f - 14.f * static_cast<float>(i);
-            auto name = CCLabelBMFont::create(kBands[i].label, "bigFont.fnt");
-            name->setAnchorPoint({0.f, 0.5f});
-            name->setScale(0.4f);
-            name->setColor(kBands[i].color);
-            name->setPosition({8.f, y});
-            bands->addChild(name);
-            m_fields->bandNames[i] = name;
-
-            auto count = CCLabelBMFont::create("0", "bigFont.fnt");
-            count->setScale(0.4f);
-            count->setColor(kBands[i].color);
-            count->setPosition({74.f, y});
-            bands->addChild(count);
-            m_fields->bandCounts[i] = count;
-        }
-        m_fields->msLabel = CCLabelBMFont::create("", "bigFont.fnt");
-        m_fields->msLabel->setAnchorPoint({1.f, 1.f});
-        m_fields->msLabel->setScale(0.5f);
-        m_fields->msLabel->setColor({255, 215, 120});
-        m_fields->msLabel->setPosition({winW - 8.f, winH - 6.f});
-        m_fields->msLabel->setVisible(false);
-        ui->addChild(m_fields->msLabel, 50);
-        m_fields->hzLabel = CCLabelBMFont::create("", "bigFont.fnt");
-        m_fields->hzLabel->setAnchorPoint({1.f, 1.f});
-        m_fields->hzLabel->setScale(0.35f);
-        m_fields->hzLabel->setPosition({winW - 8.f, winH - 28.f});
-        m_fields->hzLabel->setVisible(false);
-        ui->addChild(m_fields->hzLabel, 50);
-
         if (cfg::flag("hitboxes")) {
             this->updateDebugDrawSettings();
         }
@@ -373,52 +294,6 @@ class $modify(EchoPlayLayer, PlayLayer) {
         PlayLayer::updateDebugDrawSettings();
         if (cfg::flag("hitboxes")) {
             m_isDebugDrawEnabled = true;
-        }
-    }
-
-    // Ring + window number at every counted click, drawn in the level.
-    void updateMarkers() {
-        auto* f = m_fields.self();
-        auto& wc = WindowCounter::get();
-        if (wc.markersDirty && !wc.active && !wc.armed) {
-            wc.markersDirty = false;
-            if (f->markerNode) {
-                f->markerNode->removeFromParent();
-                f->markerNode = nullptr;
-            }
-            if (!wc.results.empty() && m_objectLayer) {
-                auto node = CCNode::create();
-                for (auto const& r : wc.results) {
-                    if (!r.hasPos) continue;
-                    auto ring = CCDrawNode::create();
-                    constexpr int kSeg = 20;
-                    for (int i = 0; i < kSeg; ++i) {
-                        float a0 = 6.2831853f * static_cast<float>(i) / kSeg;
-                        float a1 = 6.2831853f * static_cast<float>(i + 1) / kSeg;
-                        ring->drawSegment(
-                            {r.pos.x + 9.f * std::cos(a0), r.pos.y + 9.f * std::sin(a0)},
-                            {r.pos.x + 9.f * std::cos(a1), r.pos.y + 9.f * std::sin(a1)},
-                            0.9f, {1.f, 0.8f, 0.2f, 1.f}
-                        );
-                    }
-                    node->addChild(ring);
-
-                    auto num = CCLabelBMFont::create(
-                        r.survives ? (r.fine ? fmt::format("{:.3f}", r.width()) : fmt::format("{}", r.count())).c_str() : "0",
-                        "bigFont.fnt"
-                    );
-                    num->setAnchorPoint({1.f, 0.5f});
-                    num->setScale(0.3f);
-                    num->setColor({255, 215, 120});
-                    num->setPosition({r.pos.x - 13.f, r.pos.y});
-                    node->addChild(num);
-                }
-                m_objectLayer->addChild(node, 1000);
-                f->markerNode = node;
-            }
-        }
-        if (f->markerNode) {
-            f->markerNode->setVisible(cfg::flag("lbl-markers", true));
         }
     }
 
@@ -465,18 +340,6 @@ class $modify(EchoPlayLayer, PlayLayer) {
             if (cfg::flag("lbl-level")) add(fmt::format("{}", std::string(m_level->m_levelName)));
             if (cfg::flag("lbl-id")) add(fmt::format("ID: {}", m_level->m_levelID.value()));
         }
-        {
-            auto& wc = WindowCounter::get();
-            if (wc.active || wc.armed || wc.status.rfind("Failed", 0) == 0) {
-                add(wc.status);
-            }
-            else if (cfg::flag("lbl-window")) {
-                if (auto r = wc.nextFor(State::tickOf(this))) {
-                    add(r->survives ? fmt::format("Window: {:.3f}f ({:+d}..{:+d})", r->width(), r->low, r->high)
-                                    : std::string("Window: none"));
-                }
-            }
-        }
         if (cfg::flag("lbl-cheat")) {
             std::string c;
             auto tag = [&](bool on, char const* name) {
@@ -501,46 +364,6 @@ class $modify(EchoPlayLayer, PlayLayer) {
             }
         }
 
-        // window band counter: how many inputs of each window size have been passed
-        {
-            auto& wc = WindowCounter::get();
-            bool showBands = cfg::flag("lbl-bands") && !wc.results.empty();
-            if (f->bandNode) {
-                f->bandNode->setVisible(showBands);
-            }
-            if (showBands) {
-                int counts[kBandCount] = {};
-                uint32_t now = State::tickOf(this);
-                for (auto const& r : wc.results) {
-                    if (r.tick > now) break;
-                    if (r.survives) counts[bandOf(static_cast<int>(std::floor(r.width() + 1e-6)))]++;
-                    else counts[0]++;
-                }
-                for (int i = 0; i < kBandCount; ++i) {
-                    if (f->bandCounts[i]) f->bandCounts[i]->setString(std::to_string(counts[i]).c_str());
-                }
-            }
-
-            bool showMs = cfg::flag("lbl-ms");
-            WindowResult const* next = showMs ? wc.nextFor(State::tickOf(this)) : nullptr;
-            if (f->msLabel && f->hzLabel) {
-                f->msLabel->setVisible(next != nullptr);
-                f->hzLabel->setVisible(next != nullptr);
-                if (next) {
-                    double fr = next->width();
-                    if (fr > 0.0) {
-                        double sec = fr / 240.0;
-                        f->msLabel->setString(fmt::format("{:.3f} MS", sec * 1000.0).c_str());
-                        f->hzLabel->setString(fmt::format("{:.0f} Hz", 1.0 / sec).c_str());
-                    }
-                    else {
-                        f->msLabel->setString("NO WINDOW");
-                        f->hzLabel->setString("");
-                    }
-                }
-            }
-        }
-
         // HUD hiding (only touches what we hid ourselves, so the game's own settings survive)
         auto hide = [](CCNode* node, bool want, bool& did) {
             if (!node) return;
@@ -560,8 +383,11 @@ class $modify(EchoPlayLayer, PlayLayer) {
 
     void postUpdate(float dt) {
         PlayLayer::postUpdate(dt);
+        if (sim::running()) {
+            return;
+        }
         this->updateInfo();
-        this->updateMarkers();
+        visuals::updateTrail(this);
 
         auto& s = State::get();
         if (m_fields->watermark) {
@@ -580,8 +406,8 @@ class $modify(EchoPlayLayer, PlayLayer) {
     }
 
     void destroyPlayer(PlayerObject* player, GameObject* object) {
-        if (WindowCounter::get().active) {
-            WindowCounter::get().probeDied = true;
+        if (sim::running()) {
+            sim::flagDied();
             return;
         }
         if (cfg::flag("noclip") && object != m_anticheatSpike) {
@@ -659,6 +485,21 @@ class $modify(EchoPlayerObject, PlayerObject) {
 class $modify(EchoScheduler, CCScheduler) {
     void update(float dt) {
         CCScheduler::update(dt * static_cast<float>(effectiveSpeed()));
+
+        // Pathfinder and trajectory run here, after the game finished its own frame
+        if (auto pl = PlayLayer::get()) {
+            if (Pathfinder::get().active()) {
+                if (!pl->m_isPaused) {
+                    Pathfinder::get().drive(pl);
+                }
+            }
+            else {
+                visuals::updateTrajectory(pl);
+            }
+        }
+        else if (Pathfinder::get().active()) {
+            Pathfinder::get().abort();
+        }
     }
 };
 

@@ -1,5 +1,20 @@
 # Changelog
 
+## v2.9.0
+- New Path tab with the Pathfinder: plays the level tick by tick using GD checkpoints, and when the player dies it goes back and tries clicks (press, or press + release after a few ticks) until it survives. If every option fails it undoes the previous decision and tries another. On completion the clicks are saved as an Echo macro named `<level>-pathfinder` (a stuck / stopped search saves `<level>-partial`).
+- Pathfinder settings: lookahead ticks, max ticks to go back, time budget per frame.
+- New Hitbox Trail (fading hitbox history, P2 in dual mode) with adjustable length.
+- New Trajectory preview: red path = button released, green = button held, red dot = death point. Only runs while idle (not while recording or replaying).
+
+## v2.8.0
+- New Click Editor (Global tab > Edit): move clicks, change hold length (release), toggle P1/P2, delete, and add clicks. Editing is only possible while idle.
+- New Convert menu (Global tab > Convert): export the loaded macro as MHR-style JSON, plain text or CSV into the mod save folder `exports`.
+- Import via Load still supports echo, legacy text and MHR JSON.
+- Not included: .gdr (xdBot / Eclipse), TASbot, zBot and other binary formats (layout unverified).
+
+## v2.7.0
+- Removed the frame window counter (Window tab, window labels, markers, sub-tick mode).
+
 ## v2.6.1
 - Speedhack rewritten: it now scales time inside a CCScheduler::update hook (the usual way), so it can't be reset by the game.
 - Speedhack works while recording; macros always replay at normal speed (speedhack is ignored during Replay and window counting).

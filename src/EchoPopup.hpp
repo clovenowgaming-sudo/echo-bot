@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Geode/Geode.hpp>
+#include "Macro.hpp"
 #include <string>
 #include <vector>
 
@@ -15,7 +16,7 @@ namespace echo {
     };
 
     // Main Echo menu with a tab bar at the bottom:
-    // Global | Player | Level | Labels | Window | Code | Config
+    // Global | Player | Level | Labels | Code | Config
     class EchoPopup : public geode::Popup {
     protected:
         int m_tab = 0;
@@ -28,9 +29,6 @@ namespace echo {
         CCMenuItemToggler* m_replayToggle = nullptr;
         CCMenuItemToggler* m_stepperToggle = nullptr;
         geode::TextInput* m_nameInput = nullptr;
-        // widgets of the Window tab
-        cocos2d::CCLabelBMFont* m_wcStatus = nullptr;
-        cocos2d::CCLabelBMFont* m_wcLines[4] = {nullptr, nullptr, nullptr, nullptr};
 
         bool init();
         void tick(float dt);
@@ -42,9 +40,10 @@ namespace echo {
         void buildPlayer(cocos2d::CCMenu* menu);
         void buildLevel(cocos2d::CCMenu* menu);
         void buildLabels(cocos2d::CCMenu* menu);
-        void buildWindow(cocos2d::CCMenu* menu);
         void buildCode(cocos2d::CCMenu* menu);
         void buildConfig(cocos2d::CCMenu* menu);
+        void buildPath(cocos2d::CCMenu* menu);
+        cocos2d::CCLabelBMFont* m_pfStatus = nullptr;
 
         // helpers
         void buildList(cocos2d::CCMenu* menu, Feature const* list, size_t count);
@@ -90,6 +89,34 @@ namespace echo {
 
     public:
         static EchoLoadPopup* create();
+    };
+
+    // Click editor: move clicks, change how long they are held, add and delete them.
+    class EchoEditPopup : public geode::Popup {
+    protected:
+        size_t m_page = 0;
+        int m_step = 1;
+        uint32_t m_addTick = 0;
+        uint32_t m_addHold = 6;
+        cocos2d::CCNode* m_list = nullptr;
+        cocos2d::CCLabelBMFont* m_pageLabel = nullptr;
+
+        bool init();
+        void rebuild();
+        void edit(geode::Function<void(Macro&)> change);
+
+    public:
+        static EchoEditPopup* create();
+    };
+
+    // Exports the loaded macro to other formats.
+    class EchoConvertPopup : public geode::Popup {
+    protected:
+        cocos2d::CCLabelBMFont* m_status = nullptr;
+        bool init();
+
+    public:
+        static EchoConvertPopup* create();
     };
 
 }

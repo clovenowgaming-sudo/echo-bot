@@ -1,0 +1,359 @@
+#include "Pathfinder.hpp"
+#include "Echo.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
+
+using namespace geode::prelude;
+
+namespace echo {
+
+    namespace {
+        constexpr uint32_t kStride = 4;        // a checkpoint every N ticks
+        constexpr size_t kMaxSnaps = 160;      // = 640 ticks of history
+        constexpr size_t kMaxStack = 48;
+        constexpr uint32_t kMaxTicks = 240 * 60 * 10;
+        // how long a pressed button is held before it is let go again (0 = keep it)
+        constexpr uint32_t kHolds[] = {0, 1, 2, 3, 4, 6, 8, 12, 18, 26, 40};
+        constexpr size_t kHoldCount = sizeof(kHolds) / sizeof(kHolds[0]);
+
+        double nowMs() {
+            using namespace std::chrono;
+            return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
+        }
+
+        bool wantAt(PfPlan const& plan, uint32_t t) {
+            bool want = false;
+            for (auto const& tg : plan) {
+                if (tg.tick <= t) {
+                    want = tg.down;
+                }
+            }
+            return want;
+        }
+    }
+
+    Pathfinder& Pathfinder::get() {
+        static Pathfinder instance;
+        return instance;
+    }
+
+    std::string Pathfinder::status() const {
+        if (!m_active) {
+            return "Idle";
+        }
+        return fmt::format(
+            "{}  tick {} (best {})  clicks {}  tried {}",
+            m_phase == Phase::Forward ? "Running" : "Searching",
+            m_t, m_bestTick, m_plan.size(), m_evals
+        );
+    }
+
+    void Pathfinder::start() {
+        auto& s = State::get();
+        auto pl = PlayLayer::get();
+        if (m_active) {
+            return;
+        }
+        if (!pl) {
+            notify("Open a level first", true);
+            return;
+        }
+        if (s.mode != Mode::Idle) {
+            notify("Stop recording / replay first", true);
+            return;
+        }
+
+        s.stepper = false;
+        s.stepRequested = false;
+
+        m_ahead = static_cast<uint32_t>(std::clamp(cfg::number("pf-ahead", 40.0), 5.0, 400.0));
+        m_back = static_cast<uint32_t>(std::clamp(cfg::number("pf-back", 200.0), 10.0, 600.0));
+        m_budgetMs = std::clamp(cfg::number("pf-ms", 12.0), 2.0, 40.0);
+
+        m_plan.clear();
+        m_snaps.clear();
+        m_stack.clear();
+        m_t = 0;
+        m_death = 0;
+        m_k = 0;
+        m_h = 0;
+        m_bestTick = 0;
+        m_evals = 0;
+        m_simTicks = 0;
+        m_level = pl->m_level ? std::string(pl->m_level->m_levelName) : std::string();
+        m_phase = Phase::Forward;
+
+        m_resetAllowed = true;
+        pl->resetLevel();
+        m_resetAllowed = false;
+        s.resetClock();
+        sim::clearFlags();
+
+        FMODAudioEngine::sharedEngine()->pauseAllMusic(true);
+        m_active = true;
+        notify("Pathfinder started");
+    }
+
+    void Pathfinder::stop(bool keepPartial) {
+        if (!m_active) {
+            return;
+        }
+        auto pl = PlayLayer::get();
+        finish(pl, false);
+        if (!keepPartial) {
+            notify("Pathfinder stopped");
+        }
+    }
+
+    void Pathfinder::abort() {
+        if (!m_active) {
+            return;
+        }
+        m_active = false;
+        m_snaps.clear();
+        sim::clearFlags();
+        FMODAudioEngine::sharedEngine()->resumeAllMusic();
+    }
+
+    void Pathfinder::pushSnap(PlayLayer* pl) {
+        m_snaps.push_back(sim::capture(pl, m_t));
+        while (m_snaps.size() > kMaxSnaps) {
+            m_snaps.pop_front();
+        }
+    }
+
+    void Pathfinder::dropSnapsAfter(uint32_t tick) {
+        while (!m_snaps.empty() && m_snaps.back().tick > tick) {
+            m_snaps.pop_back();
+        }
+    }
+
+    Pathfinder::Res Pathfinder::stepOnce(PlayLayer* pl, PfPlan& plan, uint32_t& t) {
+        bool want = wantAt(plan, t);
+        uint32_t frameBefore = State::tickOf(pl);
+        sim::clearFlags();
+        sim::tick(pl, want);
+        m_simTicks++;
+        auto applied = sim::takeApplied();
+        for (auto& tg : plan) {
+            if (tg.tick == t) {
+                tg.frame = applied ? applied->frame : frameBefore;
+                tg.sub = applied ? applied->sub : 0;
+            }
+        }
+        t++;
+        if (sim::completed()) {
+            return Res::Complete;
+        }
+        if (sim::died() || (pl->m_player1 && pl->m_player1->m_isDead)) {
+            return Res::Dead;
+        }
+        return Res::Alive;
+    }
+
+    void Pathfinder::forwardStep(PlayLayer* pl) {
+        if (m_t % kStride == 0 && (m_snaps.empty() || m_snaps.back().tick < m_t)) {
+            this->pushSnap(pl);
+        }
+        Res r = this->stepOnce(pl, m_plan, m_t);
+        m_bestTick = std::max(m_bestTick, m_t);
+        if (r == Res::Complete) {
+            this->finish(pl, true);
+        }
+        else if (r == Res::Dead) {
+            m_death = m_t - 1;
+            m_k = 0;
+            m_h = 0;
+            m_phase = Phase::Search;
+        }
+        else if (m_t >= kMaxTicks) {
+            notify("Pathfinder: time limit reached", true);
+            this->finish(pl, false);
+        }
+    }
+
+    void Pathfinder::backtrack(PlayLayer* pl) {
+        if (m_stack.empty()) {
+            notify(fmt::format("Pathfinder is stuck at tick {}", m_death), true);
+            this->finish(pl, false);
+            return;
+        }
+        auto dec = std::move(m_stack.back());
+        m_stack.pop_back();
+        m_plan = std::move(dec.before);
+        m_death = dec.death;
+        m_k = dec.nextK;
+        m_h = dec.nextH;
+        this->dropSnapsAfter(dec.t0);
+        m_phase = Phase::Search;
+    }
+
+    void Pathfinder::searchStep(PlayLayer* pl) {
+        uint32_t const d = m_death;
+        if (m_k > m_back || m_k > d) {
+            this->backtrack(pl);
+            return;
+        }
+        uint32_t const t0 = d - m_k;
+
+        sim::Snap const* base = nullptr;
+        for (auto it = m_snaps.rbegin(); it != m_snaps.rend(); ++it) {
+            if (it->tick <= t0) {
+                base = &*it;
+                break;
+            }
+        }
+        if (!base) {
+            // no checkpoint that old: nothing earlier can be tried either
+            this->backtrack(pl);
+            return;
+        }
+
+        uint32_t const hold = kHolds[m_h];
+        uint32_t const candK = m_k;
+        size_t const candH = m_h;
+        if (++m_h >= kHoldCount) {
+            m_h = 0;
+            ++m_k;
+        }
+
+        PfPlan tmp;
+        for (auto const& tg : m_plan) {
+            if (tg.tick < t0) {
+                tmp.push_back(tg);
+            }
+        }
+        bool const flipTo = !wantAt(tmp, t0);
+        tmp.push_back({t0, flipTo, 0, 0});
+        if (hold > 0) {
+            tmp.push_back({t0 + hold, !flipTo, 0, 0});
+        }
+
+        sim::restore(pl, *base);
+        uint32_t t = base->tick;
+        uint32_t const target = d + m_ahead;
+        Res r = Res::Alive;
+        while (t < target && r == Res::Alive) {
+            r = this->stepOnce(pl, tmp, t);
+        }
+        m_evals++;
+        m_bestTick = std::max(m_bestTick, t);
+
+        if (r == Res::Dead) {
+            return;
+        }
+
+        Decision dec;
+        dec.before = m_plan;
+        dec.death = d;
+        dec.nextK = m_k;
+        dec.nextH = m_h;
+        dec.t0 = t0;
+        (void)candK;
+        (void)candH;
+        m_stack.push_back(std::move(dec));
+        if (m_stack.size() > kMaxStack) {
+            m_stack.erase(m_stack.begin());
+        }
+
+        m_plan = std::move(tmp);
+        this->dropSnapsAfter(t0);
+        m_t = t;
+        m_phase = Phase::Forward;
+
+        if (r == Res::Complete) {
+            this->finish(pl, true);
+        }
+    }
+
+    void Pathfinder::drive(PlayLayer* pl) {
+        if (!m_active) {
+            return;
+        }
+        if (!pl) {
+            m_active = false;
+            return;
+        }
+        double const deadline = nowMs() + m_budgetMs;
+        do {
+            if (m_phase == Phase::Forward) {
+                this->forwardStep(pl);
+            }
+            else {
+                this->searchStep(pl);
+            }
+        } while (m_active && nowMs() < deadline);
+    }
+
+    Macro Pathfinder::toMacro() const {
+        Macro m;
+        m.fps = 240;
+        for (auto const& tg : m_plan) {
+            Input in;
+            in.frame = tg.frame;
+            in.sub = tg.sub;
+            in.button = 1;
+            in.down = tg.down;
+            in.player2 = false;
+            m.inputs.push_back(in);
+        }
+        m.sortInputs();
+        return m;
+    }
+
+    void Pathfinder::finish(PlayLayer* pl, bool complete) {
+        bool const hadPlan = !m_plan.empty();
+        m_active = false;
+        m_phase = Phase::Forward;
+        m_snaps.clear();
+        sim::clearFlags();
+        FMODAudioEngine::sharedEngine()->resumeAllMusic();
+
+        if (pl) {
+            m_resetAllowed = true;
+            pl->resetLevel();
+            m_resetAllowed = false;
+            State::get().resetClock();
+        }
+        if (!hadPlan) {
+            if (complete) {
+                notify("Pathfinder: the level needs no clicks?", true);
+            }
+            return;
+        }
+
+        Macro macro = this->toMacro();
+        std::string base = sanitizeName(m_level);
+        if (base.empty()) {
+            base = "level";
+        }
+        base += complete ? "-pathfinder" : "-partial";
+        std::string name = base;
+        for (int n = 2; n < 1000; ++n) {
+            std::error_code ec;
+            if (!std::filesystem::exists(macroDir() + "/" + name + ".echo", ec)) {
+                break;
+            }
+            name = base + "_" + std::to_string(n);
+        }
+        macro.name = name;
+        (void)utils::file::createDirectoryAll(macroDir());
+        auto res = macro.save(macroDir() + "/" + name + ".echo");
+        if (res.isErr()) {
+            notify("Could not save the macro: " + res.unwrapErr(), true);
+            return;
+        }
+        auto clicks = macro.clicks().size();
+        State::get().macro = std::move(macro);
+        State::get().playIndex = 0;
+        if (complete) {
+            notify(fmt::format("Level beaten! {} clicks saved as {}", clicks, name));
+        }
+        else {
+            notify(fmt::format("Partial path ({} clicks) saved as {}", clicks, name), true);
+        }
+    }
+
+}

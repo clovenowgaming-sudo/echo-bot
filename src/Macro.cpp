@@ -22,6 +22,123 @@ namespace echo {
         inputs.erase(it, inputs.end());
     }
 
+    void Macro::sortInputs() {
+        std::stable_sort(inputs.begin(), inputs.end(), [](Input const& a, Input const& b) {
+            return a.frame != b.frame ? a.frame < b.frame : a.sub < b.sub;
+        });
+    }
+
+    std::vector<Click> Macro::clicks() const {
+        std::vector<Click> out;
+        std::vector<bool> used(inputs.size(), false);
+        for (size_t i = 0; i < inputs.size(); ++i) {
+            if (!inputs[i].down) {
+                continue;
+            }
+            Click c;
+            c.press = i;
+            for (size_t j = i + 1; j < inputs.size(); ++j) {
+                if (!used[j] && !inputs[j].down && inputs[j].button == inputs[i].button
+                    && inputs[j].player2 == inputs[i].player2) {
+                    c.release = j;
+                    used[j] = true;
+                    break;
+                }
+            }
+            out.push_back(c);
+        }
+        return out;
+    }
+
+    bool Macro::moveClick(size_t n, int delta) {
+        auto cl = clicks();
+        if (n >= cl.size() || delta == 0) {
+            return false;
+        }
+        auto& press = inputs[cl[n].press];
+        int64_t target = std::max<int64_t>(0, static_cast<int64_t>(press.frame) + delta);
+        int64_t d = target - static_cast<int64_t>(press.frame);
+        if (d == 0) {
+            return false;
+        }
+        press.frame = static_cast<uint32_t>(target);
+        if (cl[n].release != Click::kNone) {
+            auto& rel = inputs[cl[n].release];
+            rel.frame = static_cast<uint32_t>(std::max<int64_t>(0, static_cast<int64_t>(rel.frame) + d));
+        }
+        this->sortInputs();
+        return true;
+    }
+
+    bool Macro::changeHold(size_t n, int delta) {
+        auto cl = clicks();
+        if (n >= cl.size() || delta == 0) {
+            return false;
+        }
+        auto const press = inputs[cl[n].press];
+        if (cl[n].release == Click::kNone) {
+            if (delta < 0) {
+                return false;
+            }
+            Input rel = press;
+            rel.down = false;
+            rel.sub = 0;
+            rel.frame = press.frame + static_cast<uint32_t>(delta);
+            inputs.push_back(rel);
+        }
+        else {
+            auto& rel = inputs[cl[n].release];
+            int64_t target = std::max<int64_t>(static_cast<int64_t>(press.frame) + 1, static_cast<int64_t>(rel.frame) + delta);
+            if (target == static_cast<int64_t>(rel.frame)) {
+                return false;
+            }
+            rel.frame = static_cast<uint32_t>(target);
+            rel.sub = 0;
+        }
+        this->sortInputs();
+        return true;
+    }
+
+    bool Macro::deleteClick(size_t n) {
+        auto cl = clicks();
+        if (n >= cl.size()) {
+            return false;
+        }
+        // erase the later index first so the earlier one stays valid
+        if (cl[n].release != Click::kNone) {
+            inputs.erase(inputs.begin() + static_cast<std::ptrdiff_t>(cl[n].release));
+        }
+        inputs.erase(inputs.begin() + static_cast<std::ptrdiff_t>(cl[n].press));
+        return true;
+    }
+
+    bool Macro::toggleClickPlayer(size_t n) {
+        auto cl = clicks();
+        if (n >= cl.size()) {
+            return false;
+        }
+        inputs[cl[n].press].player2 = !inputs[cl[n].press].player2;
+        if (cl[n].release != Click::kNone) {
+            inputs[cl[n].release].player2 = inputs[cl[n].press].player2;
+        }
+        return true;
+    }
+
+    void Macro::addClick(uint32_t tick, uint32_t hold, bool player2, int button) {
+        Input down;
+        down.frame = tick;
+        down.sub = 0;
+        down.button = button;
+        down.down = true;
+        down.player2 = player2;
+        Input up = down;
+        up.down = false;
+        up.frame = tick + std::max<uint32_t>(1, hold);
+        inputs.push_back(down);
+        inputs.push_back(up);
+        this->sortInputs();
+    }
+
     size_t Macro::indexAtOrAfter(uint32_t frame) const {
         auto it = std::lower_bound(
             inputs.begin(), inputs.end(), frame,

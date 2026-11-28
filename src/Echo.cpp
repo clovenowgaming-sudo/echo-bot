@@ -1,5 +1,4 @@
 #include "Echo.hpp"
-#include "Window.hpp"
 
 #include <Geode/utils/crypto.hpp>
 
@@ -275,7 +274,7 @@ namespace echo {
             return 1.0;
         }
         // macros always play back at normal speed, whatever speed they were recorded at
-        if (State::get().mode == Mode::Replay || WindowCounter::get().active) {
+        if (State::get().mode == Mode::Replay) {
             return 1.0;
         }
         double speed = cfg::number("speed-val", 1.0);

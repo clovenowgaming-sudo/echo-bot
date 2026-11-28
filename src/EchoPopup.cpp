@@ -1,6 +1,7 @@
 #include "EchoPopup.hpp"
 #include "Echo.hpp"
-#include "Window.hpp"
+#include "Formats.hpp"
+#include "Pathfinder.hpp"
 
 #include <Geode/ui/GeodeUI.hpp>
 #include <Geode/utils/web.hpp>
@@ -21,9 +22,8 @@ namespace echo {
     static constexpr float kLeftX = 36.f;
     static constexpr float kRightX = kW / 2.f + 14.f;
 
-    static char const* const kTabNames[] = {"Global", "Player", "Level", "Labels", "Window", "Code", "Config"};
+    static char const* const kTabNames[] = {"Global", "Player", "Level", "Labels", "Code", "Config", "Path"};
     static constexpr int kTabCount = 7;
-    static int s_wcPage = 0;
     static int s_lastTab = 0;
 
     static void refreshHitboxes(bool) {
@@ -60,10 +60,6 @@ namespace echo {
         {"lbl-time", "Level Time", false, nullptr},
         {"lbl-level", "Level Name", false, nullptr},
         {"lbl-id", "Level ID", false, nullptr},
-        {"lbl-window", "Next Window", false, nullptr},
-        {"lbl-bands", "Window Bands", false, nullptr},
-        {"lbl-markers", "Window Markers", true, nullptr},
-        {"lbl-ms", "Window ms/Hz", false, nullptr},
         {"lbl-cheat", "Cheat Label", false, nullptr},
     };
 
@@ -236,8 +232,7 @@ namespace echo {
         m_replayToggle = nullptr;
         m_stepperToggle = nullptr;
         m_nameInput = nullptr;
-        m_wcStatus = nullptr;
-        for (auto& l : m_wcLines) l = nullptr;
+        m_pfStatus = nullptr;
 
         if (m_content) {
             m_content->removeFromParent();
@@ -255,8 +250,8 @@ namespace echo {
             case 1: this->buildPlayer(menu); break;
             case 2: this->buildLevel(menu); break;
             case 3: this->buildLabels(menu); break;
-            case 4: this->buildWindow(menu); break;
-            case 5: this->buildCode(menu); break;
+            case 4: this->buildCode(menu); break;
+            case 6: this->buildPath(menu); break;
             default: this->buildConfig(menu); break;
         }
 
@@ -276,31 +271,9 @@ namespace echo {
         if (m_recordToggle) m_recordToggle->toggle(s.mode == Mode::Record);
         if (m_replayToggle) m_replayToggle->toggle(s.mode == Mode::Replay);
         if (m_stepperToggle) m_stepperToggle->toggle(s.stepper);
-        if (m_wcStatus) {
-            auto& wc = WindowCounter::get();
-            std::string line = wc.status;
-            if (!wc.results.empty()) {
-                double sum = 0.0, best = 0.0; int n = 0;
-                for (auto const& r : wc.results) {
-                    if (r.survives) { sum += r.width(); n++; best = std::max(best, r.width()); }
-                }
-                line += fmt::format("  |  {} inputs, avg {:.2f}f, max {:.2f}f", wc.results.size(), n ? sum / n : 0.0, best);
-            }
-            m_wcStatus->setString(line.c_str());
-            m_wcStatus->limitLabelWidth(kW - 40.f, 0.6f, 0.3f);
-            for (int i = 0; i < 4; ++i) {
-                if (!m_wcLines[i]) continue;
-                size_t idx = static_cast<size_t>(s_wcPage) * 4 + static_cast<size_t>(i);
-                if (idx < wc.results.size()) {
-                    auto const& r = wc.results[idx];
-                    m_wcLines[i]->setString(r.survives
-                        ? fmt::format("#{}   tick {}   {:+d} .. {:+d}   ({:.3f} frames)", idx + 1, r.tick, r.low, r.high, r.width()).c_str()
-                        : fmt::format("#{}   tick {}   no window", idx + 1, r.tick).c_str());
-                }
-                else {
-                    m_wcLines[i]->setString("");
-                }
-            }
+        if (m_pfStatus) {
+            m_pfStatus->setString(Pathfinder::get().status().c_str());
+            m_pfStatus->limitLabelWidth(kW - 40.f, 0.5f, 0.25f);
         }
     }
 
@@ -434,13 +407,23 @@ namespace echo {
             this->refresh();
         });
 
-        // row 6: load / clear
-        this->addButton(menu, "Load", {kW * 0.32f, rowY(6)}, 0.45f, []() {
+        // row 6: load / clear / edit / convert
+        this->addButton(menu, "Edit", {kW * 0.62f, rowY(6)}, 0.4f, []() {
+            if (auto popup = EchoEditPopup::create()) {
+                popup->show();
+            }
+        });
+        this->addButton(menu, "Convert", {kW * 0.87f, rowY(6)}, 0.4f, []() {
+            if (auto popup = EchoConvertPopup::create()) {
+                popup->show();
+            }
+        });
+        this->addButton(menu, "Load", {kW * 0.13f, rowY(6)}, 0.4f, []() {
             if (auto popup = EchoLoadPopup::create()) {
                 popup->show();
             }
         });
-        this->addButton(menu, "Clear", {kW * 0.68f, rowY(6)}, 0.45f, [this]() {
+        this->addButton(menu, "Clear", {kW * 0.38f, rowY(6)}, 0.4f, [this]() {
             State::get().clearMacro();
             notify("Macro cleared");
             this->refresh();
@@ -463,7 +446,7 @@ namespace echo {
                         cfg::setFlag(key, true);
                         Loader::get()->queueInMainThread([self = Ref<EchoPopup>(this)]() {
                             self->showTab(self->m_tab);
-                            if (auto p = EchoPremiumPopup::create([self]() { self->showTab(5); })) {
+                            if (auto p = EchoPremiumPopup::create([self]() { self->showTab(4); })) {
                                 p->show();
                             }
                         });
@@ -498,78 +481,6 @@ namespace echo {
 
     }
 
-    void EchoPopup::buildWindow(CCMenu* menu) {
-        auto& wc = WindowCounter::get();
-
-        m_wcStatus = CCLabelBMFont::create("", "chatFont.fnt");
-        m_wcStatus->setScale(0.6f);
-        m_wcStatus->setPosition({kW / 2.f, rowY(0) + 4.f});
-        m_content->addChild(m_wcStatus);
-
-        auto label = [this](char const* text, CCPoint pos) {
-            auto l = CCLabelBMFont::create(text, "bigFont.fnt");
-            l->setAnchorPoint({0.f, 0.5f});
-            l->setScale(0.38f);
-            l->setPosition(pos);
-            m_content->addChild(l);
-        };
-        label("Range (ticks)", {kLeftX - 8.f, rowY(1)});
-        this->addNumberInput(menu, {kLeftX + 140.f, rowY(1)}, 60.f, "8", wc.range,
-            [](double v) { WindowCounter::get().range = std::clamp(static_cast<int>(v), 1, 60); });
-        label("Survive (ticks)", {kRightX - 8.f, rowY(1)});
-        this->addNumberInput(menu, {kRightX + 150.f, rowY(1)}, 60.f, "120", wc.survive,
-            [](double v) { WindowCounter::get().survive = std::clamp(static_cast<int>(v), 1, 4800); });
-
-        this->addButton(menu, "Count", {kW * 0.15f, rowY(2.1f)}, 0.4f, [this]() {
-            if (WindowCounter::get().start()) {
-                // close this menu and the pause menu so counting begins right away
-                Loader::get()->queueInMainThread([self = Ref<EchoPopup>(this)]() {
-                    self->onClose(nullptr);
-                    if (auto scene = CCScene::get()) {
-                        if (auto pause = scene->getChildByType<PauseLayer>(0)) {
-                            pause->onResume(nullptr);
-                        }
-                    }
-                });
-            }
-        });
-        this->addButton(menu, "Stop", {kW * 0.38f, rowY(2.1f)}, 0.4f, [this]() {
-            WindowCounter::get().stop(false);
-            this->refresh();
-        });
-        this->addButton(menu, "Clear", {kW * 0.62f, rowY(2.1f)}, 0.4f, [this]() {
-            WindowCounter::get().clear();
-            s_wcPage = 0;
-            this->refresh();
-        });
-        this->addButton(menu, "Export", {kW * 0.85f, rowY(2.1f)}, 0.4f, []() {
-            auto res = WindowCounter::get().exportJson();
-            if (res.isErr()) {
-                notify(res.unwrapErr(), true);
-            }
-            else {
-                notify("Saved " + res.unwrap());
-            }
-        });
-
-        for (int i = 0; i < 4; ++i) {
-            auto l = CCLabelBMFont::create("", "chatFont.fnt");
-            l->setAnchorPoint({0.f, 0.5f});
-            l->setScale(0.55f);
-            l->setPosition({kLeftX - 8.f, rowY(3.2f) - 20.f * static_cast<float>(i)});
-            m_content->addChild(l);
-            m_wcLines[i] = l;
-        }
-        this->addToggle(menu, "Sub-tick (exp.)", {kLeftX, rowY(6)}, cfg::flag("wc-subtick"),
-            [](bool on) { cfg::setFlag("wc-subtick", on); });
-        this->addButton(menu, "<", {kW - 70.f, rowY(6)}, 0.35f, [this]() {
-            if (s_wcPage > 0) { s_wcPage--; this->refresh(); }
-        });
-        this->addButton(menu, ">", {kW - 36.f, rowY(6)}, 0.35f, [this]() {
-            if ((static_cast<size_t>(s_wcPage) + 1) * 4 < WindowCounter::get().results.size()) { s_wcPage++; this->refresh(); }
-        });
-    }
-
     void EchoPopup::buildCode(CCMenu* menu) {
         bool premium = isPremium();
 
@@ -598,7 +509,7 @@ namespace echo {
         this->addButton(menu, "Activate", {kW * 0.32f, rowY(4)}, 0.5f, [this, input]() {
             if (activateCode(input->getString())) {
                 notify("Code accepted - premium unlocked");
-                Loader::get()->queueInMainThread([self = Ref<EchoPopup>(this)]() { self->showTab(5); });
+                Loader::get()->queueInMainThread([self = Ref<EchoPopup>(this)]() { self->showTab(4); });
             }
             else {
                 notify("Invalid code", true);
@@ -612,9 +523,67 @@ namespace echo {
                 removeCode();
                 cfg::setFlag("wm", true);
                 notify("Code removed");
-                Loader::get()->queueInMainThread([self = Ref<EchoPopup>(this)]() { self->showTab(5); });
+                Loader::get()->queueInMainThread([self = Ref<EchoPopup>(this)]() { self->showTab(4); });
             });
         }
+    }
+
+    void EchoPopup::buildPath(CCMenu* menu) {
+        // row 0: start / stop
+        this->addButton(menu, "Start Pathfinder", {kW * 0.30f, rowY(0)}, 0.45f, [this]() {
+            Pathfinder::get().start();
+            this->refresh();
+        });
+        this->addButton(menu, "Stop", {kW * 0.72f, rowY(0)}, 0.45f, [this]() {
+            Pathfinder::get().stop(true);
+            this->refresh();
+        });
+
+        // row 1: live status
+        m_pfStatus = CCLabelBMFont::create("Idle", "chatFont.fnt");
+        m_pfStatus->setScale(0.5f);
+        m_pfStatus->setPosition({kW / 2.f, rowY(1)});
+        m_content->addChild(m_pfStatus);
+
+        auto label = [this](char const* text, float x, int row) {
+            auto l = CCLabelBMFont::create(text, "bigFont.fnt");
+            l->setAnchorPoint({0.f, 0.5f});
+            l->setScale(0.3f);
+            l->setColor(kGlassText);
+            l->setPosition({x, rowY(row)});
+            m_content->addChild(l);
+        };
+
+        // row 2-3: visuals
+        this->addToggle(menu, "Hitbox Trail", {kLeftX, rowY(2)}, cfg::flag("hitbox-trail"),
+            [](bool on) { cfg::setFlag("hitbox-trail", on); });
+        label("Length", kRightX + 10.f, 2);
+        this->addNumberInput(menu, {kRightX + 110.f, rowY(2)}, 70.f, "40",
+            cfg::number("trail-len", 40.0), [](double v) { cfg::setNumber("trail-len", v); });
+
+        this->addToggle(menu, "Trajectory", {kLeftX, rowY(3)}, cfg::flag("traj"),
+            [](bool on) { cfg::setFlag("traj", on); });
+        label("Ticks", kRightX + 10.f, 3);
+        this->addNumberInput(menu, {kRightX + 110.f, rowY(3)}, 70.f, "60",
+            cfg::number("traj-len", 60.0), [](double v) { cfg::setNumber("traj-len", v); });
+
+        // row 4-5: search settings
+        label("Lookahead", kLeftX - 16.f, 4);
+        this->addNumberInput(menu, {kLeftX + 110.f, rowY(4)}, 70.f, "40",
+            cfg::number("pf-ahead", 40.0), [](double v) { cfg::setNumber("pf-ahead", v); });
+        label("Max back", kRightX + 10.f, 4);
+        this->addNumberInput(menu, {kRightX + 110.f, rowY(4)}, 70.f, "200",
+            cfg::number("pf-back", 200.0), [](double v) { cfg::setNumber("pf-back", v); });
+
+        label("Budget ms", kLeftX - 16.f, 5);
+        this->addNumberInput(menu, {kLeftX + 110.f, rowY(5)}, 70.f, "12",
+            cfg::number("pf-ms", 12.0), [](double v) { cfg::setNumber("pf-ms", v); });
+
+        auto hint = CCLabelBMFont::create("Open a level, then Start. Trajectory only shows while idle.", "chatFont.fnt");
+        hint->setScale(0.45f);
+        hint->setOpacity(170);
+        hint->setPosition({kW / 2.f, rowY(6) - 4.f});
+        m_content->addChild(hint);
     }
 
     void EchoPopup::buildConfig(CCMenu* menu) {
@@ -819,6 +788,250 @@ namespace echo {
         }
         m_files = listMacros();
         Loader::get()->queueInMainThread([self = Ref<EchoLoadPopup>(this)]() { self->rebuild(); });
+    }
+
+    // ------------------------------------------------------------ EchoEditPopup
+
+    EchoEditPopup* EchoEditPopup::create() {
+        auto ret = new EchoEditPopup();
+        if (ret->init()) {
+            ret->autorelease();
+            return ret;
+        }
+        delete ret;
+        return nullptr;
+    }
+
+    bool EchoEditPopup::init() {
+        if (!Popup::init(kW, kH, "square02b_001.png", {0.f, 0.f, 80.f, 80.f})) {
+            return false;
+        }
+        this->setTitle("Edit Clicks");
+        applyGlass(m_mainLayer, m_bgSprite, {kW, kH});
+        m_title->setColor(kGlassText);
+        m_addTick = State::currentFrame();
+
+        auto label = [this](char const* text, CCPoint pos) {
+            auto l = CCLabelBMFont::create(text, "bigFont.fnt");
+            l->setAnchorPoint({0.f, 0.5f});
+            l->setScale(0.3f);
+            l->setColor(kGlassText);
+            l->setPosition(pos);
+            m_mainLayer->addChild(l);
+        };
+        auto number = [this](CCPoint pos, float w, uint32_t value, Function<void(uint32_t)> cb) {
+            auto input = TextInput::create(w, "0");
+            input->setFilter("0123456789");
+            input->setMaxCharCount(7);
+            input->setScale(0.7f);
+            input->setPosition(pos);
+            input->setString(std::to_string(value));
+            input->setCallback([cb = std::move(cb)](std::string const& t) mutable {
+                if (!t.empty()) {
+                    cb(static_cast<uint32_t>(std::strtoul(t.c_str(), nullptr, 10)));
+                }
+            });
+            m_mainLayer->addChild(input);
+        };
+
+        float y = kH - 50.f;
+        label("Step", {14.f, y});
+        number({76.f, y}, 50.f, static_cast<uint32_t>(m_step), [this](uint32_t v) { m_step = static_cast<int>(std::max<uint32_t>(1, v)); });
+        label("Tick", {118.f, y});
+        number({178.f, y}, 70.f, m_addTick, [this](uint32_t v) { m_addTick = v; });
+        label("Hold", {226.f, y});
+        number({284.f, y}, 50.f, m_addHold, [this](uint32_t v) { m_addHold = std::max<uint32_t>(1, v); });
+
+        auto nav = CCMenu::create();
+        nav->setPosition({0.f, 0.f});
+        m_mainLayer->addChild(nav);
+
+        auto add = CCMenuItemExt::createSpriteExtra(makeSprite("Add", 0.4f), [this](CCMenuItemSpriteExtra*) {
+            this->edit([this](Macro& m) { m.addClick(m_addTick, m_addHold); });
+        });
+        add->setPosition({kW - 56.f, y});
+        nav->addChild(add);
+
+        auto hint = CCLabelBMFont::create("S = move click   H = hold length   P = player   X = delete", "chatFont.fnt");
+        hint->setScale(0.5f);
+        hint->setOpacity(170);
+        hint->setPosition({kW / 2.f, 62.f});
+        m_mainLayer->addChild(hint);
+
+        auto prev = CCMenuItemExt::createSpriteExtra(makeSprite("<", 0.4f), [this](CCMenuItemSpriteExtra*) {
+            if (m_page > 0) {
+                m_page--;
+                this->rebuild();
+            }
+        });
+        prev->setPosition({kW * 0.34f, 34.f});
+        nav->addChild(prev);
+        auto next = CCMenuItemExt::createSpriteExtra(makeSprite(">", 0.4f), [this](CCMenuItemSpriteExtra*) {
+            if ((m_page + 1) * 5 < State::get().macro.clicks().size()) {
+                m_page++;
+                this->rebuild();
+            }
+        });
+        next->setPosition({kW * 0.66f, 34.f});
+        nav->addChild(next);
+
+        m_pageLabel = CCLabelBMFont::create("", "bigFont.fnt");
+        m_pageLabel->setScale(0.4f);
+        m_pageLabel->setColor(kGlassText);
+        m_pageLabel->setPosition({kW / 2.f, 34.f});
+        m_mainLayer->addChild(m_pageLabel);
+
+        this->rebuild();
+        return true;
+    }
+
+    // Applies an edit (only while idle, so a replay or recording can't get out of sync) and redraws.
+    void EchoEditPopup::edit(Function<void(Macro&)> change) {
+        auto& s = State::get();
+        if (s.mode != Mode::Idle) {
+            notify("Stop recording / replay before editing", true);
+            return;
+        }
+        change(s.macro);
+        s.playIndex = 0;
+        Loader::get()->queueInMainThread([self = Ref<EchoEditPopup>(this)]() { self->rebuild(); });
+    }
+
+    void EchoEditPopup::rebuild() {
+        if (m_list) {
+            m_list->removeFromParent();
+            m_list = nullptr;
+        }
+        m_list = CCNode::create();
+        m_mainLayer->addChild(m_list);
+        auto menu = CCMenu::create();
+        menu->setPosition({0.f, 0.f});
+        m_list->addChild(menu);
+
+        auto const& macro = State::get().macro;
+        auto clicks = macro.clicks();
+        constexpr size_t kRows = 5;
+        size_t pages = clicks.empty() ? 1 : (clicks.size() + kRows - 1) / kRows;
+        if (m_page >= pages) {
+            m_page = pages - 1;
+        }
+        m_pageLabel->setString(fmt::format("{} / {}   ({} clicks)", m_page + 1, pages, clicks.size()).c_str());
+
+        if (clicks.empty()) {
+            auto l = CCLabelBMFont::create("No clicks - load or record a macro, or add one", "chatFont.fnt");
+            l->setScale(0.6f);
+            l->setPosition({kW / 2.f, kH / 2.f});
+            m_list->addChild(l);
+            return;
+        }
+
+        float y = kH - 86.f;
+        for (size_t n = m_page * kRows; n < std::min(clicks.size(), (m_page + 1) * kRows); ++n) {
+            auto const& c = clicks[n];
+            auto const& press = macro.inputs[c.press];
+            std::string text;
+            if (c.release == Click::kNone) {
+                text = fmt::format("#{}  {} -> held{}", n + 1, press.frame, press.player2 ? "  P2" : "");
+            }
+            else {
+                auto const& rel = macro.inputs[c.release];
+                text = fmt::format("#{}  {} -> {}  ({}t){}", n + 1, press.frame, rel.frame, rel.frame - press.frame,
+                    press.player2 ? "  P2" : "");
+            }
+            auto l = CCLabelBMFont::create(text.c_str(), "chatFont.fnt");
+            l->setAnchorPoint({0.f, 0.5f});
+            l->limitLabelWidth(190.f, 0.6f, 0.3f);
+            l->setPosition({14.f, y});
+            m_list->addChild(l);
+
+            auto button = [&](char const* t, float x, bool bright, Function<void(Macro&)> fn) {
+                auto item = CCMenuItemExt::createSpriteExtra(
+                    makeSprite(t, 0.3f, bright),
+                    [this, fn = std::move(fn)](CCMenuItemSpriteExtra*) mutable {
+                        // the shared callback is copied per press so it can run more than once
+                        this->edit([&](Macro& m) { fn(m); });
+                    }
+                );
+                item->setPosition({x, y});
+                menu->addChild(item);
+            };
+            int step = m_step;
+            button("S-", 222.f, false, [n, step](Macro& m) { m.moveClick(n, -step); });
+            button("S+", 256.f, false, [n, step](Macro& m) { m.moveClick(n, step); });
+            button("H-", 296.f, false, [n, step](Macro& m) { m.changeHold(n, -step); });
+            button("H+", 330.f, false, [n, step](Macro& m) { m.changeHold(n, step); });
+            button(press.player2 ? "P2" : "P1", 368.f, true, [n](Macro& m) { m.toggleClickPlayer(n); });
+            button("X", 404.f, true, [n](Macro& m) { m.deleteClick(n); });
+
+            y -= 30.f;
+        }
+    }
+
+    // ---------------------------------------------------------- EchoConvertPopup
+
+    EchoConvertPopup* EchoConvertPopup::create() {
+        auto ret = new EchoConvertPopup();
+        if (ret->init()) {
+            ret->autorelease();
+            return ret;
+        }
+        delete ret;
+        return nullptr;
+    }
+
+    bool EchoConvertPopup::init() {
+        constexpr float w = 340.f;
+        constexpr float h = 200.f;
+        if (!Popup::init(w, h, "square02b_001.png", {0.f, 0.f, 80.f, 80.f})) {
+            return false;
+        }
+        this->setTitle("Convert Macro");
+        applyGlass(m_mainLayer, m_bgSprite, {w, h});
+        m_title->setColor(kGlassText);
+
+        auto menu = CCMenu::create();
+        menu->setPosition({0.f, 0.f});
+        m_mainLayer->addChild(menu);
+
+        struct Row { ExportFormat format; char const* text; };
+        Row rows[] = {
+            {ExportFormat::MhrJson, "Mega Hack style JSON (.json)"},
+            {ExportFormat::Text, "Plain text: frame down p2 (.txt)"},
+            {ExportFormat::Csv, "CSV spreadsheet (.csv)"},
+        };
+        float y = h - 66.f;
+        for (auto const& row : rows) {
+            auto l = CCLabelBMFont::create(row.text, "chatFont.fnt");
+            l->setAnchorPoint({0.f, 0.5f});
+            l->limitLabelWidth(200.f, 0.65f, 0.3f);
+            l->setColor(kGlassText);
+            l->setPosition({20.f, y});
+            m_mainLayer->addChild(l);
+
+            auto format = row.format;
+            auto b = CCMenuItemExt::createSpriteExtra(makeSprite("Export", 0.4f), [this, format](CCMenuItemSpriteExtra*) {
+                auto res = exportMacro(State::get().macro, format);
+                if (res.isErr()) {
+                    m_status->setString(("Failed: " + res.unwrapErr()).c_str());
+                    notify("Export failed: " + res.unwrapErr(), true);
+                }
+                else {
+                    m_status->setString(("Saved: " + res.unwrap()).c_str());
+                    notify(std::string("Exported as ") + formatName(format));
+                }
+                m_status->limitLabelWidth(w - 30.f, 0.5f, 0.25f);
+            });
+            b->setPosition({w - 54.f, y});
+            menu->addChild(b);
+            y -= 36.f;
+        }
+
+        m_status = CCLabelBMFont::create("Exports the macro that is loaded right now", "chatFont.fnt");
+        m_status->setScale(0.5f);
+        m_status->setOpacity(190);
+        m_status->setPosition({w / 2.f, 30.f});
+        m_mainLayer->addChild(m_status);
+        return true;
     }
 
 }
