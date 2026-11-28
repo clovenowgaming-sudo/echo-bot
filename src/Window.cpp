@@ -12,6 +12,7 @@ namespace echo {
     namespace {
         Macro s_original;   // the macro that is being counted
         bool s_hadMacro = false;
+        Mode s_prevMode = Mode::Idle;   // restored when counting ends so the Replay toggle stays as it was
 
         double nowMs() {
             using namespace std::chrono;
@@ -81,6 +82,7 @@ namespace echo {
         m_stage = 0;
         markersDirty = true;
         s_original = s.macro;
+        s_prevMode = s.mode == Mode::Record ? Mode::Idle : s.mode;
         s_hadMacro = true;
         m_phase = Phase::Init;
         m_ci = 0;
@@ -104,7 +106,7 @@ namespace echo {
             s.macro = s_original;
             s_hadMacro = false;
         }
-        s.mode = Mode::Idle;
+        s.mode = s_prevMode;
         s.injecting = false;
         s.playIndex = 0;
 
@@ -116,7 +118,7 @@ namespace echo {
             status = fmt::format("Done: {} clicks counted", results.size());
             notify(status);
         }
-        else {
+        else if (status.rfind("Failed", 0) != 0) {
             status = "Stopped";
         }
         if (resetLevel) {
@@ -126,8 +128,16 @@ namespace echo {
         }
     }
 
+    void WindowCounter::fail(std::string const& why) {
+        status = "Failed: " + why;
+        notify(status, true);
+        this->stop(false);
+    }
+
     void WindowCounter::loadCheckpoint(PlayLayer* pl) {
         pl->loadFromCheckpoint(m_cp);
+        // not every part of the clock is restored by the game, so put it back by hand
+        pl->m_gameState.m_levelTime = m_cpTime;
         auto& s = State::get();
         s.resetClock();
         s.mode = Mode::Replay;
@@ -317,10 +327,10 @@ namespace echo {
                     s.resetClock();
                     m_cp = pl->createCheckpoint();
                     if (!m_cp) {
-                        notify("Could not create a checkpoint", true);
-                        this->stop(false);
+                        this->fail("could not create a checkpoint");
                         return;
                     }
+                    m_cpTime = pl->m_gameState.m_levelTime;
                     m_cpTick = State::tickOf(pl);
                     m_ci = 0;
                     m_phase = Phase::Goto;
@@ -366,12 +376,12 @@ namespace echo {
                     step();
                     uint32_t now = State::tickOf(pl);
                     if (probeDied || probeDone) {
-                        notify("The macro dies before input " + std::to_string(m_ci + 1), true);
-                        this->stop(false);
+                        this->fail("the macro dies before input " + std::to_string(m_ci + 1));
                         return;
                     }
                     if (now >= m_base) {
                         m_cp = pl->createCheckpoint();
+                        m_cpTime = pl->m_gameState.m_levelTime;
                         m_cpTick = now;
                         m_minShift = std::max(-range, static_cast<int>(m_cpTick) + 1 - static_cast<int>(m_cur.tick));
                         m_dir = 0;
@@ -388,8 +398,7 @@ namespace echo {
                     // the checkpoint must really have been restored
                     uint32_t restored = State::tickOf(pl);
                     if (restored != m_cpTick) {
-                        notify("Checkpoint restore was bypassed. Stopping.", true);
-                        this->stop(false);
+                        this->fail(fmt::format("checkpoint restore gave tick {} (wanted {})", restored, m_cpTick));
                         return;
                     }
                     break;

@@ -69,6 +69,8 @@ namespace echo {
 
         geode::Ref<CheckpointObject> m_cp;
         uint32_t m_cpTick = 0;
+        double m_cpTime = 0.0;      // level time at the checkpoint (restored by hand after loading)
+        void fail(std::string const& why);
         uint32_t m_base = 0;
 
         int m_minShift = 0;

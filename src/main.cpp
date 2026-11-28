@@ -451,7 +451,7 @@ class $modify(EchoPlayLayer, PlayLayer) {
         }
         {
             auto& wc = WindowCounter::get();
-            if (wc.active || wc.armed) {
+            if (wc.active || wc.armed || wc.status.rfind("Failed", 0) == 0) {
                 add(wc.status);
             }
             else if (cfg::flag("lbl-window")) {

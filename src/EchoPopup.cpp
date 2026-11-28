@@ -5,6 +5,7 @@
 #include <Geode/ui/GeodeUI.hpp>
 #include <Geode/utils/web.hpp>
 #include <Geode/modify/PlayLayer.hpp>
+#include <Geode/binding/PauseLayer.hpp>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -429,7 +430,15 @@ namespace echo {
 
         this->addButton(menu, "Count", {kW * 0.15f, rowY(2.1f)}, 0.4f, [this]() {
             if (WindowCounter::get().start()) {
-                this->refresh();
+                // close this menu and the pause menu so counting begins right away
+                Loader::get()->queueInMainThread([self = Ref<EchoPopup>(this)]() {
+                    self->onClose(nullptr);
+                    if (auto scene = CCScene::get()) {
+                        if (auto pause = scene->getChildByType<PauseLayer>(0)) {
+                            pause->onResume(nullptr);
+                        }
+                    }
+                });
             }
         });
         this->addButton(menu, "Stop", {kW * 0.38f, rowY(2.1f)}, 0.4f, [this]() {
