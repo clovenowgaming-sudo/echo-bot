@@ -1,0 +1,63 @@
+{
+	"geode": "v6.0.0",
+	"gd": {
+		"win": "2.2091",
+		"android32": "2.2091",
+		"android64": "2.2091"
+	},
+	"version": "v2.5.0",
+	"id": "vinzgd.echo",
+	"name": "Echo",
+	"developer": "VinzGD",
+	"description": "Macro recorder / replay bot, speedhack, FPS bypass and frame stepper (Geode port of the Echo bot).",
+	"repository": "https://github.com/VinzGD/echo-geode",
+	"tags": [
+		"utility",
+		"cheat",
+		"gameplay"
+	],
+	"settings": {
+		"ignore-input": {
+			"name": "Ignore Input During Replay",
+			"description": "Blocks your own clicks while a macro is being replayed.",
+			"type": "bool",
+			"default": true
+		},
+		"auto-save": {
+			"name": "Auto-Save Recordings",
+			"description": "Saves a recording automatically when you finish the level or leave it.",
+			"type": "bool",
+			"default": true
+		},
+		"key-menu": {
+			"name": "Open Menu",
+			"type": "keybind",
+			"category": "gameplay",
+			"default": "Alt+E"
+		},
+		"key-record": {
+			"name": "Toggle Record",
+			"type": "keybind",
+			"category": "gameplay",
+			"default": "Alt+R"
+		},
+		"key-replay": {
+			"name": "Toggle Replay",
+			"type": "keybind",
+			"category": "gameplay",
+			"default": "Alt+P"
+		},
+		"key-stepper": {
+			"name": "Toggle Frame Stepper",
+			"type": "keybind",
+			"category": "gameplay",
+			"default": "V"
+		},
+		"key-step": {
+			"name": "Step One Frame",
+			"type": "keybind",
+			"category": "gameplay",
+			"default": "C"
+		}
+	}
+}
