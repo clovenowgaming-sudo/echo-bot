@@ -71,10 +71,99 @@ namespace echo {
         return kRowTop - kRowStep * row;
     }
 
-    static ButtonSprite* makeSprite(char const* text, float scale, bool green = true) {
-        return ButtonSprite::create(
-            text, "bigFont.fnt", green ? "GJ_button_01.png" : "GJ_button_04.png", scale
-        );
+    // ------------------------------------------------------- liquid glass (blue) look
+
+    static constexpr ccColor3B kGlassText = {215, 235, 255};
+
+    static NineSlice* glassSlice(CCSize size, ccColor3B color, GLubyte opacity) {
+        auto s = NineSlice::create("square02b_001.png", {0.f, 0.f, 80.f, 80.f});
+        s->setContentSize(size);
+        s->setAnchorPoint({0.5f, 0.5f});
+        s->setColor(color);
+        s->setOpacity(opacity);
+        return s;
+    }
+
+    // Frosted blue glass: soft glow, bright rim, tinted body and a glossy sheen on the top half.
+    static void applyGlass(CCNode* layer, NineSlice* bg, CCSize size) {
+        CCPoint mid = {size.width / 2.f, size.height / 2.f};
+
+        auto glow = glassSlice({size.width + 12.f, size.height + 12.f}, {70, 150, 255}, 50);
+        glow->setPosition(mid);
+        layer->addChild(glow, -6);
+
+        auto rim = glassSlice({size.width + 3.f, size.height + 3.f}, {200, 230, 255}, 150);
+        rim->setPosition(mid);
+        layer->addChild(rim, -5);
+
+        bg->setColor({18, 52, 140});
+        bg->setOpacity(205);
+        bg->setZOrder(-4);
+
+        auto sheen = glassSlice({size.width - 14.f, size.height * 0.40f}, {255, 255, 255}, 34);
+        sheen->setPosition({mid.x, size.height - 7.f - size.height * 0.20f});
+        layer->addChild(sheen, -3);
+
+        auto glowLow = glassSlice({size.width - 14.f, size.height * 0.30f}, {60, 140, 255}, 40);
+        glowLow->setPosition({mid.x, 7.f + size.height * 0.15f});
+        layer->addChild(glowLow, -3);
+    }
+
+    // Glass pill button. `bright` = highlighted (selected tab / primary action).
+    static CCNode* makeSprite(char const* text, float scale, bool bright = true) {
+        auto label = CCLabelBMFont::create(text, "bigFont.fnt");
+        float ts = scale * 0.75f;
+        label->setScale(ts);
+        float w = std::max(label->getContentSize().width * ts + 34.f * scale, 38.f * scale);
+        float h = 58.f * scale;
+
+        auto node = CCNode::create();
+        node->setContentSize({w, h});
+        node->setAnchorPoint({0.5f, 0.5f});
+        CCPoint mid = {w / 2.f, h / 2.f};
+
+        auto rim = glassSlice({w, h}, {210, 235, 255}, bright ? 190 : 110);
+        rim->setPosition(mid);
+        node->addChild(rim, 0);
+
+        auto body = glassSlice({w - 2.f, h - 2.f}, bright ? ccColor3B{60, 150, 255} : ccColor3B{30, 70, 165}, bright ? 235 : 160);
+        body->setPosition(mid);
+        node->addChild(body, 1);
+
+        auto sheen = glassSlice({w - 8.f, (h - 2.f) * 0.44f}, {255, 255, 255}, bright ? 70 : 40);
+        sheen->setPosition({mid.x, h - 1.f - (h - 2.f) * 0.25f});
+        node->addChild(sheen, 2);
+
+        label->setColor({255, 255, 255});
+        label->setPosition(mid);
+        node->addChild(label, 3);
+        return node;
+    }
+
+    static CCNode* makeCheck(bool on) {
+        constexpr float s = 22.f;
+        auto node = CCNode::create();
+        node->setContentSize({s, s});
+        node->setAnchorPoint({0.5f, 0.5f});
+        CCPoint mid = {s / 2.f, s / 2.f};
+
+        auto rim = glassSlice({s, s}, {210, 235, 255}, on ? 200 : 120);
+        rim->setPosition(mid);
+        node->addChild(rim, 0);
+        auto body = glassSlice({s - 2.f, s - 2.f}, on ? ccColor3B{70, 165, 255} : ccColor3B{25, 55, 130}, on ? 240 : 140);
+        body->setPosition(mid);
+        node->addChild(body, 1);
+        auto sheen = glassSlice({s - 6.f, (s - 2.f) * 0.42f}, {255, 255, 255}, on ? 75 : 35);
+        sheen->setPosition({mid.x, s - 1.f - (s - 2.f) * 0.24f});
+        node->addChild(sheen, 2);
+
+        if (on) {
+            auto tick = CCDrawNode::create();
+            tick->drawSegment({5.5f, 11.f}, {9.5f, 6.5f}, 1.5f, {1.f, 1.f, 1.f, 1.f});
+            tick->drawSegment({9.5f, 6.5f}, {16.5f, 16.f}, 1.5f, {1.f, 1.f, 1.f, 1.f});
+            node->addChild(tick, 3);
+        }
+        return node;
     }
 
     // ---------------------------------------------------------------- EchoPopup
@@ -90,10 +179,12 @@ namespace echo {
     }
 
     bool EchoPopup::init() {
-        if (!Popup::init(kW, kH)) {
+        if (!Popup::init(kW, kH, "square02b_001.png", {0.f, 0.f, 80.f, 80.f})) {
             return false;
         }
         this->setTitle("Echo");
+        applyGlass(m_mainLayer, m_bgSprite, {kW, kH});
+        m_title->setColor(kGlassText);
 
         m_status = CCLabelBMFont::create("", "chatFont.fnt");
         m_status->setScale(0.6f);
@@ -101,7 +192,7 @@ namespace echo {
         m_mainLayer->addChild(m_status);
 
         // thin separator above the tab bar
-        auto line = CCLayerColor::create({255, 255, 255, 60}, kW - 40.f, 1.f);
+        auto line = CCLayerColor::create({170, 210, 255, 90}, kW - 40.f, 1.f);
         line->setPosition({20.f, 48.f});
         m_mainLayer->addChild(line);
 
@@ -216,8 +307,8 @@ namespace echo {
     CCMenuItemToggler* EchoPopup::addToggle(
         CCMenu* menu, char const* label, CCPoint pos, bool on, Function<void(bool)> onChange
     ) {
-        auto toggler = CCMenuItemExt::createTogglerWithStandardSprites(
-            0.6f,
+        auto toggler = CCMenuItemExt::createToggler(
+            makeCheck(true), makeCheck(false),
             [cb = std::move(onChange)](CCMenuItemToggler* t) mutable {
                 // GD reports the state from before the click
                 cb(!t->isToggled());
@@ -230,7 +321,8 @@ namespace echo {
         auto text = CCLabelBMFont::create(label, "bigFont.fnt");
         text->setAnchorPoint({0.f, 0.5f});
         text->setScale(0.4f);
-        text->setPosition({pos.x + 18.f, pos.y});
+        text->setColor(kGlassText);
+        text->setPosition({pos.x + 17.f, pos.y});
         m_content->addChild(text);
         return toggler;
     }
@@ -549,11 +641,13 @@ namespace echo {
     }
 
     bool EchoPremiumPopup::init(Function<void()> onHaveCode) {
-        if (!Popup::init(300.f, 170.f)) {
+        if (!Popup::init(300.f, 170.f, "square02b_001.png", {0.f, 0.f, 80.f, 80.f})) {
             return false;
         }
         m_onHaveCode = std::move(onHaveCode);
         this->setTitle("Premium Required");
+        applyGlass(m_mainLayer, m_bgSprite, {300.f, 170.f});
+        m_title->setColor(kGlassText);
 
         auto text = CCLabelBMFont::create(
             "You need to buy premium\nto turn off the EchoBot watermark.", "bigFont.fnt", 260.f, kCCTextAlignmentCenter
@@ -599,10 +693,12 @@ namespace echo {
     }
 
     bool EchoLoadPopup::init() {
-        if (!Popup::init(kW, kH)) {
+        if (!Popup::init(kW, kH, "square02b_001.png", {0.f, 0.f, 80.f, 80.f})) {
             return false;
         }
         this->setTitle("Load Macro");
+        applyGlass(m_mainLayer, m_bgSprite, {kW, kH});
+        m_title->setColor(kGlassText);
         m_files = listMacros();
 
         auto nav = CCMenu::create();

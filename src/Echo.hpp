@@ -69,8 +69,12 @@ namespace echo {
     bool activateCode(std::string const& code);
     void removeCode();
 
-    // Applies the speedhack / FPS values from the menu to the game.
+    // Applies the FPS values from the menu to the game.
     void applySettings();
+
+    // Game speed multiplier right now: the speedhack value while playing / recording,
+    // always 1.0 while a macro is being replayed (or windows are being counted).
+    double effectiveSpeed();
 
     // Opens the Echo menu popup.
     void openMenu();

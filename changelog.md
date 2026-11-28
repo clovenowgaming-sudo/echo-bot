@@ -1,5 +1,20 @@
 # Changelog
 
+## v2.6.1
+- Speedhack rewritten: it now scales time inside a CCScheduler::update hook (the usual way), so it can't be reset by the game.
+- Speedhack works while recording; macros always replay at normal speed (speedhack is ignored during Replay and window counting).
+
+## v2.6.0
+- New liquid glass blue look for all Echo menus: frosted panel with glow, bright rim and gloss, glass buttons, glass tabs and checkboxes.
+- FPS label now measures real rendered frames (updates twice a second) and reads `FPS: 57`.
+- CPS label shows `now/avg/max CPS`, attempts show `ATT n` (same style as the Window HUD).
+
+## v2.5.1
+- Window counter: Count now closes the menus and resumes the level by itself.
+- Checkpoint clock is restored by hand after loading (fixes counting stopping right away); failures are shown on screen with the reason.
+- Replay toggle keeps its state after counting.
+- mod.json: `gd.android`, plain `6.0.0` versions.
+
 ## v2.5.0
 - Window counter: optional **Sub-tick (exp.)** mode measures the window edges to 1/16 of a tick (decimal windows like 2.483) by splitting the physics tick around the moved click.
 - **Window Markers**: a ring and the window number drawn at every counted click inside the level.

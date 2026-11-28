@@ -4,6 +4,7 @@
 
 #include <Geode/Geode.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
+#include <Geode/modify/CCScheduler.hpp>
 #include <Geode/modify/GJGameLevel.hpp>
 #include <Geode/modify/GameManager.hpp>
 #include <Geode/modify/GameStatsManager.hpp>
@@ -46,6 +47,8 @@ namespace {
     // real-time click log for the CPS / Clicks labels
     std::deque<double> g_clicks;
     int g_clickCount = 0;
+    int g_cpsMax = 0;
+    double g_firstClick = 0.0;
 
     double nowSec() {
         using namespace std::chrono;
@@ -123,6 +126,9 @@ class $modify(EchoGameLayer, GJBaseGameLayer) {
         }
 
         if (down && State::isActiveLayer(this)) {
+            if (g_clickCount == 0) {
+                g_firstClick = nowSec();
+            }
             g_clicks.push_back(nowSec());
             g_clickCount++;
         }
@@ -253,7 +259,8 @@ class $modify(EchoPlayLayer, PlayLayer) {
         bool hidAttempts = false;
         bool hidProgress = false;
         bool hidPercent = false;
-        double lastReal = 0.0;
+        double fpsT0 = 0.0;
+        unsigned fpsF0 = 0;
         double fps = 0.0;
         std::string lastInfo;
         CCNode* bandNode = nullptr;
@@ -307,9 +314,11 @@ class $modify(EchoPlayLayer, PlayLayer) {
         // info block (FPS, CPS, time, ...) in the top-left corner
         g_clicks.clear();
         g_clickCount = 0;
+        g_cpsMax = 0;
+        g_firstClick = 0.0;
         auto info = CCLabelBMFont::create("", "bigFont.fnt");
         info->setAnchorPoint({0.f, 1.f});
-        info->setScale(0.35f);
+        info->setScale(0.4f);
         info->setOpacity(127);
         info->setPosition({6.f, CCDirector::get()->getWinSize().height - 6.f});
         info->setVisible(false);
@@ -417,14 +426,17 @@ class $modify(EchoPlayLayer, PlayLayer) {
     void updateInfo() {
         auto* f = m_fields.self();
         double t = nowSec();
-        if (f->lastReal > 0.0) {
-            double d = t - f->lastReal;
-            if (d > 0.0) {
-                double inst = 1.0 / d;
-                f->fps = f->fps <= 0.0 ? inst : f->fps * 0.9 + inst * 0.1;
-            }
+        // real frame rate: rendered frames counted by the director over a half second window
+        unsigned frames = CCDirector::get()->getTotalFrames();
+        if (f->fpsT0 <= 0.0 || frames < f->fpsF0) {
+            f->fpsT0 = t;
+            f->fpsF0 = frames;
         }
-        f->lastReal = t;
+        else if (t - f->fpsT0 >= 0.5) {
+            f->fps = static_cast<double>(frames - f->fpsF0) / (t - f->fpsT0);
+            f->fpsT0 = t;
+            f->fpsF0 = frames;
+        }
         while (!g_clicks.empty() && g_clicks.front() < t - 1.0) {
             g_clicks.pop_front();
         }
@@ -437,10 +449,14 @@ class $modify(EchoPlayLayer, PlayLayer) {
             txt += line;
         };
 
-        if (cfg::flag("lbl-fps")) add(fmt::format("{} FPS", static_cast<int>(std::lround(f->fps))));
-        if (cfg::flag("lbl-cps")) add(fmt::format("{} CPS", g_clicks.size()));
+        g_cpsMax = std::max(g_cpsMax, static_cast<int>(g_clicks.size()));
+        if (cfg::flag("lbl-fps")) add(fmt::format("FPS: {}", static_cast<int>(std::lround(f->fps))));
+        if (cfg::flag("lbl-cps")) {
+            double span = g_clickCount > 0 ? std::max(1.0, t - g_firstClick) : 1.0;
+            add(fmt::format("{}/{}/{} CPS", g_clicks.size(), static_cast<int>(std::lround(g_clickCount / span)), g_cpsMax));
+        }
         if (cfg::flag("lbl-clicks")) add(fmt::format("Clicks: {}", g_clickCount));
-        if (cfg::flag("lbl-attempts")) add(fmt::format("Attempt {}", m_attempts));
+        if (cfg::flag("lbl-attempts")) add(fmt::format("ATT {}", m_attempts));
         if (cfg::flag("lbl-time")) {
             double sec = static_cast<double>(State::tickOf(this)) / 240.0;
             add(fmt::format("{:02}:{:05.2f}", static_cast<int>(sec) / 60, std::fmod(sec, 60.0)));
@@ -638,7 +654,15 @@ class $modify(EchoPlayerObject, PlayerObject) {
     }
 };
 
-// Applies speedhack / FPS once the main menu (and therefore the director) exists.
+// Speedhack: scale the time every scheduled update sees. Doing it here (instead of setting a
+// time scale once) keeps it working even if the game resets the scheduler.
+class $modify(EchoScheduler, CCScheduler) {
+    void update(float dt) {
+        CCScheduler::update(dt * static_cast<float>(effectiveSpeed()));
+    }
+};
+
+// Applies FPS once the main menu (and therefore the director) exists.
 class $modify(EchoMenuLayer, MenuLayer) {
     bool init() {
         if (!MenuLayer::init()) {
@@ -654,13 +678,6 @@ class $modify(EchoMenuLayer, MenuLayer) {
 };
 
 $on_mod(Loaded) {
-    listenForSettingChanges<double>("speedhack", [](double) {
-        applySettings();
-    });
-    listenForSettingChanges<int64_t>("fps", [](int64_t) {
-        applySettings();
-    });
-
     listenForKeybindSettingPresses("key-menu", [](Keybind const&, bool down, bool repeat, double) {
         if (down && !repeat) {
             openMenu();

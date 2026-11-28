@@ -1,4 +1,5 @@
 #include "Echo.hpp"
+#include "Window.hpp"
 
 #include <Geode/utils/crypto.hpp>
 
@@ -269,17 +270,29 @@ namespace echo {
         s_premium = false;
     }
 
-    void applySettings() {
-        // speedhack
-        double speed = cfg::flag("speed-on") ? cfg::number("speed-val", 1.0) : 1.0;
+    double effectiveSpeed() {
+        if (!cfg::flag("speed-on")) {
+            return 1.0;
+        }
+        // macros always play back at normal speed, whatever speed they were recorded at
+        if (State::get().mode == Mode::Replay || WindowCounter::get().active) {
+            return 1.0;
+        }
+        double speed = cfg::number("speed-val", 1.0);
         if (!(speed >= 0.01)) {
             speed = 0.01;
         }
         if (speed > 100.0) {
             speed = 100.0;
         }
+        return speed;
+    }
+
+    void applySettings() {
+        // the speedhack itself lives in the CCScheduler::update hook (main.cpp); make sure no
+        // older time scale is left on the scheduler
         if (auto scheduler = CCDirector::get()->getScheduler()) {
-            scheduler->setTimeScale(static_cast<float>(speed));
+            scheduler->setTimeScale(1.f);
         }
 
         // FPS bypass
