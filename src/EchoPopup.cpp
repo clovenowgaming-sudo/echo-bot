@@ -532,7 +532,7 @@ namespace echo {
         // row 0: start / stop
         this->addButton(menu, "Start Pathfinder", {kW * 0.30f, rowY(0)}, 0.45f, [this]() {
             Pathfinder::get().start();
-            this->refresh();
+            this->onClose(nullptr);
         });
         this->addButton(menu, "Stop", {kW * 0.72f, rowY(0)}, 0.45f, [this]() {
             Pathfinder::get().stop(true);
@@ -572,8 +572,8 @@ namespace echo {
         this->addNumberInput(menu, {kLeftX + 110.f, rowY(4)}, 70.f, "40",
             cfg::number("pf-ahead", 40.0), [](double v) { cfg::setNumber("pf-ahead", v); });
         label("Max back", kRightX + 10.f, 4);
-        this->addNumberInput(menu, {kRightX + 110.f, rowY(4)}, 70.f, "200",
-            cfg::number("pf-back", 200.0), [](double v) { cfg::setNumber("pf-back", v); });
+        this->addNumberInput(menu, {kRightX + 110.f, rowY(4)}, 70.f, "120",
+            cfg::number("pf-back", 120.0), [](double v) { cfg::setNumber("pf-back", v); });
 
         label("Budget ms", kLeftX - 16.f, 5);
         this->addNumberInput(menu, {kLeftX + 110.f, rowY(5)}, 70.f, "12",

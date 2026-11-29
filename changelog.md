@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.9.1
+- Show Hitboxes fixed: Echo now hooks the game's debug drawing, forces it on and keeps its node visible.
+- Pathfinder: button state is tracked by Echo instead of read back from the player, and restored consistently after every checkpoint load.
+- Pathfinder: fewer, smarter hold options (faster search), default max-back 120, no longer waits for the pause state, the menu closes when you press Start.
+- Pathfinder: detects a stuck game / failed checkpoint and reports the reason in the status line and the log.
+
 ## v2.9.0
 - New Path tab with the Pathfinder: plays the level tick by tick using GD checkpoints, and when the player dies it goes back and tries clicks (press, or press + release after a few ticks) until it survives. If every option fails it undoes the previous decision and tries another. On completion the clicks are saved as an Echo macro named `<level>-pathfinder` (a stuck / stopped search saves `<level>-partial`).
 - Pathfinder settings: lookahead ticks, max ticks to go back, time budget per frame.

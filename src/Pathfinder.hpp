@@ -70,10 +70,12 @@ namespace echo {
         uint64_t m_evals = 0;
         uint64_t m_simTicks = 0;
         std::string m_level;
+        std::string m_error;
+        int m_stalls = 0;
 
         // settings, read when the search starts
         uint32_t m_ahead = 40;
-        uint32_t m_back = 200;
+        uint32_t m_back = 120;
         double m_budgetMs = 12.0;
 
         Res stepOnce(PlayLayer* pl, PfPlan& plan, uint32_t& t);
@@ -83,6 +85,7 @@ namespace echo {
         void pushSnap(PlayLayer* pl);
         void dropSnapsAfter(uint32_t tick);
         void finish(PlayLayer* pl, bool complete);
+        void fail(PlayLayer* pl, std::string const& why);
         Macro toMacro() const;
     };
 

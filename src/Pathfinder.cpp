@@ -15,7 +15,7 @@ namespace echo {
         constexpr size_t kMaxStack = 48;
         constexpr uint32_t kMaxTicks = 240 * 60 * 10;
         // how long a pressed button is held before it is let go again (0 = keep it)
-        constexpr uint32_t kHolds[] = {0, 1, 2, 3, 4, 6, 8, 12, 18, 26, 40};
+        constexpr uint32_t kHolds[] = {0, 2, 4, 8, 14, 24, 40};
         constexpr size_t kHoldCount = sizeof(kHolds) / sizeof(kHolds[0]);
 
         double nowMs() {
@@ -41,7 +41,7 @@ namespace echo {
 
     std::string Pathfinder::status() const {
         if (!m_active) {
-            return "Idle";
+            return m_error.empty() ? std::string("Idle") : m_error;
         }
         return fmt::format(
             "{}  tick {} (best {})  clicks {}  tried {}",
@@ -69,7 +69,7 @@ namespace echo {
         s.stepRequested = false;
 
         m_ahead = static_cast<uint32_t>(std::clamp(cfg::number("pf-ahead", 40.0), 5.0, 400.0));
-        m_back = static_cast<uint32_t>(std::clamp(cfg::number("pf-back", 200.0), 10.0, 600.0));
+        m_back = static_cast<uint32_t>(std::clamp(cfg::number("pf-back", 120.0), 10.0, 600.0));
         m_budgetMs = std::clamp(cfg::number("pf-ms", 12.0), 2.0, 40.0);
 
         m_plan.clear();
@@ -82,6 +82,8 @@ namespace echo {
         m_bestTick = 0;
         m_evals = 0;
         m_simTicks = 0;
+        m_error.clear();
+        sim::setHeld(false);
         m_level = pl->m_level ? std::string(pl->m_level->m_levelName) : std::string();
         m_phase = Phase::Forward;
 
@@ -118,7 +120,12 @@ namespace echo {
     }
 
     void Pathfinder::pushSnap(PlayLayer* pl) {
-        m_snaps.push_back(sim::capture(pl, m_t));
+        auto snap = sim::capture(pl, m_t);
+        if (!snap) {
+            this->fail(pl, "could not create a checkpoint");
+            return;
+        }
+        m_snaps.push_back(std::move(snap));
         while (m_snaps.size() > kMaxSnaps) {
             m_snaps.pop_front();
         }
@@ -135,6 +142,13 @@ namespace echo {
         uint32_t frameBefore = State::tickOf(pl);
         sim::clearFlags();
         sim::tick(pl, want);
+        if (State::tickOf(pl) <= frameBefore && !sim::died() && !sim::completed()) {
+            // the physics did not move forward: the simulated update never reached the game
+            m_stalls++;
+        }
+        else {
+            m_stalls = 0;
+        }
         m_simTicks++;
         auto applied = sim::takeApplied();
         for (auto& tg : plan) {
@@ -153,17 +167,32 @@ namespace echo {
         return Res::Alive;
     }
 
+    void Pathfinder::fail(PlayLayer* pl, std::string const& why) {
+        log::warn("Pathfinder: {}", why);
+        notify("Pathfinder: " + why, true);
+        this->finish(pl, false);
+        m_error = why;
+    }
+
     void Pathfinder::forwardStep(PlayLayer* pl) {
         if (m_t % kStride == 0 && (m_snaps.empty() || m_snaps.back().tick < m_t)) {
             this->pushSnap(pl);
+            if (!m_active) {
+                return;
+            }
         }
         Res r = this->stepOnce(pl, m_plan, m_t);
         m_bestTick = std::max(m_bestTick, m_t);
+        if (m_stalls >= 30) {
+            this->fail(pl, "the game does not advance (tick stuck)");
+            return;
+        }
         if (r == Res::Complete) {
             this->finish(pl, true);
         }
         else if (r == Res::Dead) {
             m_death = m_t - 1;
+            log::info("Pathfinder: died at tick {}, searching", m_death);
             m_k = 0;
             m_h = 0;
             m_phase = Phase::Search;
@@ -176,8 +205,7 @@ namespace echo {
 
     void Pathfinder::backtrack(PlayLayer* pl) {
         if (m_stack.empty()) {
-            notify(fmt::format("Pathfinder is stuck at tick {}", m_death), true);
-            this->finish(pl, false);
+            this->fail(pl, fmt::format("stuck at tick {}", m_death));
             return;
         }
         auto dec = std::move(m_stack.back());
@@ -253,6 +281,7 @@ namespace echo {
         dec.t0 = t0;
         (void)candK;
         (void)candH;
+        log::info("Pathfinder: click at tick {} (hold {}) clears tick {}", t0, hold, d);
         m_stack.push_back(std::move(dec));
         if (m_stack.size() > kMaxStack) {
             m_stack.erase(m_stack.begin());

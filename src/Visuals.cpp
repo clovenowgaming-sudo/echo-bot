@@ -138,6 +138,7 @@ namespace echo::visuals {
         double const savedExtra = pl->m_extraDelta;
         bool const holding = pl->m_player1->m_holdingButtons[1];
 
+        sim::setHeld(holding);
         auto snap = sim::capture(pl, 0);
         if (!snap) {
             return;

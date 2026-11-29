@@ -10,6 +10,7 @@ namespace echo::sim {
     struct Snap {
         geode::Ref<CheckpointObject> cp;
         uint32_t tick = 0;   // owner-defined tick counter
+        bool held = false;   // simulated button state at capture time
         explicit operator bool() const { return cp != nullptr; }
     };
 
@@ -23,6 +24,9 @@ namespace echo::sim {
     bool running();
     // Desired button state for the tick being simulated.
     bool wanted();
+    // Button state Echo believes the player has during a simulation.
+    bool held();
+    void setHeld(bool value);
 
     // Flags raised by the hooks during a tick.
     bool died();

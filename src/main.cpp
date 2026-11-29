@@ -61,11 +61,11 @@ class $modify(EchoGameLayer, GJBaseGameLayer) {
 
             if (sim::running()) {
                 // Pathfinder / trajectory: set the button to the state wanted for this tick
-                bool holding = m_player1 && m_player1->m_holdingButtons[1];
-                if (holding != sim::wanted()) {
+                if (sim::held() != sim::wanted()) {
                     s.injecting = true;
                     GJBaseGameLayer::handleButton(sim::wanted(), 1, true);
                     s.injecting = false;
+                    sim::setHeld(sim::wanted());
                     sim::noteApplied(s.curTick, s.curSub, sim::wanted());
                 }
             }
@@ -123,6 +123,20 @@ class $modify(EchoGameLayer, GJBaseGameLayer) {
         }
 
         GJBaseGameLayer::handleButton(down, button, isPlayer1);
+    }
+
+    // Show Hitboxes: force the game's own debug drawing on (and its node visible).
+    void updateDebugDraw() {
+        if (sim::running()) {
+            return;   // purely visual, skip it while simulating
+        }
+        if (cfg::flag("hitboxes") && State::isActiveLayer(this)) {
+            m_isDebugDrawEnabled = true;
+            if (m_debugDrawNode) {
+                m_debugDrawNode->setVisible(true);
+            }
+        }
+        GJBaseGameLayer::updateDebugDraw();
     }
 
     void shakeCamera(float duration, float strength, float interval) {
@@ -294,6 +308,9 @@ class $modify(EchoPlayLayer, PlayLayer) {
         PlayLayer::updateDebugDrawSettings();
         if (cfg::flag("hitboxes")) {
             m_isDebugDrawEnabled = true;
+            if (m_debugDrawNode) {
+                m_debugDrawNode->setVisible(true);
+            }
         }
     }
 
@@ -489,9 +506,7 @@ class $modify(EchoScheduler, CCScheduler) {
         // Pathfinder and trajectory run here, after the game finished its own frame
         if (auto pl = PlayLayer::get()) {
             if (Pathfinder::get().active()) {
-                if (!pl->m_isPaused) {
-                    Pathfinder::get().drive(pl);
-                }
+                Pathfinder::get().drive(pl);
             }
             else {
                 visuals::updateTrajectory(pl);

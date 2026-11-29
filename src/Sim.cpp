@@ -7,6 +7,7 @@ namespace echo::sim {
     namespace {
         bool g_running = false;
         bool g_want = false;
+        bool g_held = false;
         bool g_died = false;
         bool g_completed = false;
         std::optional<Applied> g_applied;
@@ -14,6 +15,8 @@ namespace echo::sim {
 
     bool running() { return g_running; }
     bool wanted() { return g_want; }
+    bool held() { return g_held; }
+    void setHeld(bool value) { g_held = value; }
     bool died() { return g_died; }
     bool completed() { return g_completed; }
     void flagDied() { g_died = true; }
@@ -38,6 +41,7 @@ namespace echo::sim {
     Snap capture(PlayLayer* pl, uint32_t tick) {
         Snap s;
         s.tick = tick;
+        s.held = g_held;
         if (pl) {
             s.cp = Ref<CheckpointObject>(pl->createCheckpoint());
         }
@@ -47,6 +51,11 @@ namespace echo::sim {
     void restore(PlayLayer* pl, Snap const& snap) {
         if (pl && snap.cp) {
             pl->loadFromCheckpoint(snap.cp);
+            g_held = snap.held;
+            // make the player's own button state match, without triggering a click
+            if (pl->m_player1) {
+                pl->m_player1->m_holdingButtons[1] = snap.held;
+            }
         }
         clearFlags();
     }
