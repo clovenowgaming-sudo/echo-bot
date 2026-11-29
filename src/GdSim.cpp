@@ -23,8 +23,8 @@ namespace echo::gdsim {
         // ship: speed above which the weaker acceleration is used
         constexpr double kShipKnee[5] = {101.541492, 103.485494592, 103.377492, 103.809492, 103.809492};
 
-        enum class Ride : uint8_t { Cube, Ship };
-        enum class Kind : uint8_t { Block, Spike, Saw, Orb, Pad, Gravity, Vehicle, Size, Speed, Breakable, Stop };
+        enum class Ride : uint8_t { Cube, Ship, Ball, Ufo, Wave };
+        enum class Kind : uint8_t { Block, Spike, Saw, Orb, Pad, Gravity, Vehicle, Size, Speed, Breakable, Slope, SlopeHaz, Stop };
 
         enum class OrbKind : uint8_t { Yellow, Blue, Pink, Red, Green, Black };
         enum class PadKind : uint8_t { Yellow, Blue, Pink, Red };
@@ -37,6 +37,7 @@ namespace echo::gdsim {
             float hw = 0, hh = 0;  // half extents (radius in hw for saws)
             float c = 1, s = 0;    // cos / sin of the hazard rotation
             bool rotated = false;
+            uint8_t orient = 0;    // slopes: 0 up-right ... 3, see slopeOrient()
         };
 
         struct Box {
@@ -224,7 +225,11 @@ namespace echo::gdsim {
             // ---- portals
             if (id == 12) return IdInfo{Kind::Vehicle, 34, 86, 0, true};
             if (id == 13) return IdInfo{Kind::Vehicle, 34, 86, 1, true};
-            if (oneOf(id, {47, 111, 660, 745, 1331, 286, 287})) return IdInfo{Kind::Stop, 34, 86, 0, true};
+            if (id == 47) return IdInfo{Kind::Vehicle, 34, 86, 2, true};
+            if (id == 111) return IdInfo{Kind::Vehicle, 34, 86, 3, true};
+            if (id == 660) return IdInfo{Kind::Vehicle, 34, 86, 4, true};
+            // robot, spider and dual portals: not simulated
+            if (oneOf(id, {745, 1331, 286, 287})) return IdInfo{Kind::Stop, 34, 86, 0, true};
             if (id == 10) return IdInfo{Kind::Gravity, 25, 75, 0, true};
             if (id == 11) return IdInfo{Kind::Gravity, 25, 75, 1, true};
             if (id == 99) return IdInfo{Kind::Size, 31, 90, 0, true};
@@ -235,15 +240,17 @@ namespace echo::gdsim {
             if (id == 203) return IdInfo{Kind::Speed, 65, 56, 3, true};
             if (id == 1334) return IdInfo{Kind::Speed, 69, 56, 4, true};
 
-            // ---- slopes: not simulated, the search stops when the player touches one
+            // ---- slopes (30x30 and 60x30), the hazard variants kill
             if (oneOf(id, {289, 294, 299, 305, 309, 315, 321, 326, 331, 337, 343, 349, 353, 371, 483, 492, 651, 665,
-                           673, 709, 711, 726, 728, 886, 1338, 1341, 1344, 1723, 1743, 1745, 1747, 1749, 1906, 363, 1717})) {
-                return IdInfo{Kind::Stop, 30, 30, 0, true};
+                           673, 709, 711, 726, 728, 886, 1338, 1341, 1344, 1723, 1743, 1745, 1747, 1749, 1906})) {
+                return IdInfo{Kind::Slope, 30, 30, 0, true};
             }
+            if (oneOf(id, {363, 1717})) return IdInfo{Kind::SlopeHaz, 30, 30, 0, true};
             if (oneOf(id, {291, 295, 301, 307, 311, 317, 323, 327, 333, 339, 345, 351, 355, 367, 372, 484, 493, 652, 666,
-                           674, 710, 712, 727, 729, 887, 1339, 1342, 1345, 1724, 1744, 1746, 1748, 1750, 1907, 364, 366, 1718})) {
-                return IdInfo{Kind::Stop, 60, 30, 0, true};
+                           674, 710, 712, 727, 729, 887, 1339, 1342, 1345, 1724, 1744, 1746, 1748, 1750, 1907})) {
+                return IdInfo{Kind::Slope, 60, 30, 0, true};
             }
+            if (oneOf(id, {364, 366, 1718})) return IdInfo{Kind::SlopeHaz, 60, 30, 0, true};
             return IdInfo{};
         }
 
@@ -331,13 +338,25 @@ namespace echo::gdsim {
                 float width = info.w * sx;
                 float height = info.h * sy;
 
-                if (o.kind == Kind::Block || o.kind == Kind::Breakable) {
+                bool blockLike = o.kind == Kind::Block || o.kind == Kind::Breakable || o.kind == Kind::Slope || o.kind == Kind::SlopeHaz;
+                if (blockLike) {
                     // blocks are never rotated, a quarter turn swaps the sides
                     if (static_cast<int>(std::abs(deg)) % 180 != 0) {
                         std::swap(width, height);
                     }
                     if (id == 468 && height == 5.f) {
                         height -= 3.5f;
+                    }
+                    if (o.kind == Kind::Slope || o.kind == Kind::SlopeHaz) {
+                        bool fx = num(f, 4, 0) == 1.f;
+                        bool fy = num(f, 5, 0) == 1.f;
+                        int ori = static_cast<int>(deg / 90.f);
+                        if (fx && fy) ori += 2;
+                        else if (fx) ori += 1;
+                        else if (fy) ori += 3;
+                        ori %= 4;
+                        if (ori < 0) ori += 4;
+                        o.orient = static_cast<uint8_t>(ori);
                     }
                 }
                 else if (o.kind == Kind::Saw) {
@@ -378,7 +397,7 @@ namespace echo::gdsim {
                     w.sections.resize(sec + 1);
                 }
                 auto& s = w.sections[sec];
-                if (o.kind == Kind::Block) {
+                if (blockLike) {
                     s.blocks.push_back(idx);
                 }
                 else if (o.kind == Kind::Spike || o.kind == Kind::Saw) {
@@ -396,7 +415,7 @@ namespace echo::gdsim {
                 err = "The level has no objects the simulator knows";
                 return false;
             }
-            if (w.start.mode > 1) {
+            if (w.start.mode > 4) {
                 w.unsupportedMode = w.start.mode;
             }
             return true;
@@ -416,9 +435,17 @@ namespace echo::gdsim {
             return false;
         }
 
+        // things that happen at the very start of the next tick
+        enum class ActKind : uint8_t { None, WaveSize, ClearSlope, EjectUp, EjectDown };
+        struct Action {
+            ActKind kind = ActKind::None;
+            double v = 0;
+        };
+
         struct State {
             float x = 0, y = 15;
             double vy = 0, ay = 0;
+            double time = 0;
             float size = 30;
             float floorY = 0, ceilY = 1e9f;
             int speed = 1;
@@ -427,25 +454,46 @@ namespace echo::gdsim {
             Ride ride = Ride::Cube;
             bool dead = false;
             bool grounded = true;
-            bool button = false, input = false, buffer = false;
+            bool button = false, input = false, buffer = false, vbuf = false;
             bool upside = false, mini = false;
             bool gravPortal = false;
             bool velOverride = false;
             bool roundV = true;
             bool stopped = false;
+            int slope = -1;              // object index of the slope we are on
+            double slopeSince = 0;
+            bool snapDown = false;
+            Action acts[3];
+            int nActs = 0;
             std::shared_ptr<Used const> used;
 
             float half() const { return size * 0.5f; }
             Box box() const { return {x, y, half(), half()}; }
             float grav(float v) const { return upside ? -v : v; }
             double gravD(double v) const { return upside ? -v : v; }
+            void act(ActKind k, double v = 0) {
+                if (nActs < 3) {
+                    acts[nActs++] = {k, v};
+                }
+            }
         };
 
-        // y of the player's lowest / highest point, measured in the player's own gravity
+        // y of the lowest / highest point of an object, measured in the player's own gravity
         float gBottom(State const& s) { return s.upside ? -(s.y + s.half()) : s.y - s.half(); }
         float gTop(State const& s) { return s.upside ? -(s.y - s.half()) : s.y + s.half(); }
         float gFloor(State const& s) { return s.upside ? -s.ceilY : s.floorY; }
         float gCeil(State const& s) { return s.upside ? -s.floorY : s.ceilY; }
+
+        float vehicleBounds(Ride r) {
+            switch (r) {
+                case Ride::Cube: return 1e9f;
+                case Ride::Ship: return 300.f;
+                case Ride::Ball: return 240.f;
+                case Ride::Ufo: return 300.f;
+                case Ride::Wave: return 300.f;
+            }
+            return 1e9f;
+        }
 
         State initialState(World const& w) {
             State s;
@@ -453,49 +501,81 @@ namespace echo::gdsim {
             s.speed = w.start.speed;
             s.mini = w.start.mini;
             s.size = s.mini ? 18.f : 30.f;
-            s.y = w.start.y;
             s.upside = w.start.flipped;
-            s.ride = w.start.mode == 1 ? Ride::Ship : Ride::Cube;
+            switch (w.start.mode) {
+                case 1: s.ride = Ride::Ship; break;
+                case 2: s.ride = Ride::Ball; break;
+                case 3: s.ride = Ride::Ufo; break;
+                case 4: s.ride = Ride::Wave; s.size = s.mini ? 6.f : 10.f; break;
+                default: s.ride = Ride::Cube; break;
+            }
             s.floorY = 0;
-            s.ceilY = s.ride == Ride::Ship ? 300.f : 1e9f;
-            s.y = std::max(s.y, s.half());
+            float b = vehicleBounds(s.ride);
+            s.ceilY = b >= 1e8f ? 1e9f : b;
+            s.y = std::max(w.start.y, s.half());
             s.grounded = true;
             return s;
         }
 
+        // orbs: rows are [mini][speed], one table per kind and vehicle family
         double orbSpeed(OrbKind k, Ride r, bool mini, int speed) {
-            static constexpr double yellow[2][4] = {{573.48, 603.72, 616.68, 606.42}, {458.784, 482.976, 481.734, 485.136}};
-            static constexpr double blue[2][4] = {{-229.392, -241.488, -246.672, -242.568}, {-183.519, -193.185, -197.343, -194.049}};
-            static constexpr double pinkC[2][4] = {{412.884, 434.7, 443.988, 436.644}, {330.318, 347.76, 355.212, 349.272}};
-            static constexpr double pinkS[2][4] = {{212.166, 223.398, 228.15, 224.37}, {169.776, 178.686, 182.52, 179.496}};
-            static constexpr double redC[2][4] = {{779.976, 821.448, 839.43, 825.174}, {621.702, 654.858, 669.222, 657.828}};
-            static constexpr double redS[2][4] = {{569.754, 599.994, 612.954, 602.694}, {637.902, 671.814, 686.286, 674.838}};
-            static constexpr double greenC[2][4] = {{562.032, 592.056, 605.07, 594.756}, {447.336, 471.312, 481.734, 485.136}};
-            static constexpr double greenS[2][4] = {{406.08, 427.248, 432.0, 429.138}, {326.592, 343.548, 350.784, 345.06}};
+            static constexpr double yellowCube[2][4] = {{573.48, 603.72, 616.68, 606.42}, {458.784, 482.976, 481.734, 485.136}};
+            static constexpr double yellowBall[2][4] = {{401.435993, 422.60399, 431.67599, 424.493993}, {321.148795, 338.08319, 345.34079, 339.59519}};
+            static constexpr double blueCube[2][4] = {{-229.392, -241.488, -246.672, -242.568}, {-183.519, -193.185, -197.343, -194.049}};
+            static constexpr double blueBall[2][4] = {{-160.574397, -169.0416, -172.6704, -169.7976}, {-128.463298, -135.2295, -138.1401, -135.8343}};
+            static constexpr double pinkCube[2][4] = {{412.884, 434.7, 443.988, 436.644}, {330.318, 347.76, 355.212, 349.272}};
+            static constexpr double pinkShip[2][4] = {{212.166, 223.398, 228.15, 224.37}, {169.776, 178.686, 182.52, 179.496}};
+            static constexpr double pinkBall[2][4] = {{309.090595, 325.42019, 332.37539, 326.85659}, {247.287596, 260.3286, 265.923, 261.5004}};
+            static constexpr double pinkUfo[2][4] = {{240.84, 253.584, 258.984, 254.718}, {192.672, 202.824, 207.198, 203.742}};
+            static constexpr double redCube[2][4] = {{779.976, 821.448, 839.43, 825.174}, {621.702, 654.858, 669.222, 657.828}};
+            static constexpr double redShip[2][4] = {{569.754, 599.994, 612.954, 602.694}, {637.902, 671.814, 686.286, 674.838}};
+            static constexpr double redBall[2][4] = {{530.928, 559.278, 571.482, 561.816}, {423.36, 446.04, 455.76, 448.092}};
+            static constexpr double redUfo[2][4] = {{577.962, 608.85, 622.026, 611.604}, {615.762, 648.648, 662.742, 651.564}};
+            static constexpr double greenCube[2][4] = {{562.032, 592.056, 605.07, 594.756}, {447.336, 471.312, 481.734, 485.136}};
+            static constexpr double greenShip[2][4] = {{406.08, 427.248, 432.0, 429.138}, {326.592, 343.548, 350.784, 345.06}};
+            static constexpr double greenBall[2][4] = {{394.47, 415.638, 424.71, 417.528}, {314.172, 331.074, 331.074, 332.586}};
+            static constexpr double greenUfo[2][4] = {{432.0, 432.0, 432.0, 432.0}, {450.576, 474.768, 485.136, 476.928}};
             int m = mini ? 1 : 0;
             int i = std::min(speed, 3);
-            bool cube = r == Ride::Cube;
             switch (k) {
-                case OrbKind::Yellow: return yellow[m][i];
-                case OrbKind::Blue: return blue[m][i];
-                case OrbKind::Pink: return cube ? pinkC[m][i] : pinkS[m][i];
-                case OrbKind::Red: return cube ? redC[m][i] : redS[m][i];
-                case OrbKind::Green: return cube ? greenC[m][i] : greenS[m][i];
+                case OrbKind::Yellow: return r == Ride::Ball ? yellowBall[m][i] : yellowCube[m][i];
+                case OrbKind::Blue: return r == Ride::Ball ? blueBall[m][i] : blueCube[m][i];
+                case OrbKind::Pink:
+                    return r == Ride::Ship ? pinkShip[m][i] : r == Ride::Ball ? pinkBall[m][i] : r == Ride::Ufo ? pinkUfo[m][i] : pinkCube[m][i];
+                case OrbKind::Red:
+                    return r == Ride::Ship ? redShip[m][i] : r == Ride::Ball ? redBall[m][i] : r == Ride::Ufo ? redUfo[m][i] : redCube[m][i];
+                case OrbKind::Green:
+                    return r == Ride::Ship ? greenShip[m][i] : r == Ride::Ball ? greenBall[m][i] : r == Ride::Ufo ? greenUfo[m][i] : greenCube[m][i];
                 case OrbKind::Black: return -810.0;
             }
             return 0;
         }
 
-        double padSpeed(PadKind k, Ride r, bool mini) {
-            bool cube = r == Ride::Cube;
-            double v = 0;
+        double padSpeed(PadKind k, Ride r, bool mini, int speed) {
+            bool slow = speed == 0;
             switch (k) {
-                case PadKind::Yellow: v = mini ? 691.2 : 864.0; break;
-                case PadKind::Blue: v = mini ? -276.48 : -345.6; break;
-                case PadKind::Pink: v = cube ? (mini ? 449.28 : 561.6) : (mini ? 241.92 : 302.4); break;
-                case PadKind::Red: v = cube ? (mini ? 864.0 : 1080.0) : (mini ? 656.64 : 544.32); break;
+                case PadKind::Yellow:
+                    if (r == Ride::Ball) return mini ? 414.7200165 : 518.4000206;
+                    if (r == Ride::Ufo) return slow ? (mini ? 458.784 : 573.48) : (mini ? 691.2 : 432.0);
+                    return mini ? 691.2 : 864.0;
+                case PadKind::Blue: {
+                    if (r == Ride::Cube || r == Ride::Wave) return mini ? -276.48 : -345.6;
+                    if (r == Ride::Ball) return slow ? (mini ? -128.463298 : -160.574397) : (mini ? -165.888007 : -207.360008);
+                    if (r == Ride::Ship && mini && speed >= 3) return -165.888;
+                    return slow ? (mini ? -183.519 : -229.392) : (mini ? -276.48 : -345.6);
+                }
+                case PadKind::Pink:
+                    if (r == Ride::Ship) return mini ? 241.92 : 302.4;
+                    if (r == Ride::Ball) return mini ? 290.304012 : 362.880014;
+                    if (r == Ride::Ufo) return mini ? 276.48 : 345.6;
+                    return mini ? 449.28 : 561.6;
+                case PadKind::Red:
+                    if (r == Ride::Ship) return mini ? 656.64 : 544.32;
+                    if (r == Ride::Ball) return mini ? 518.4000206 : 648.00002575;
+                    if (r == Ride::Ufo) return mini ? 677.376 : 518.4;
+                    return mini ? 864.0 : 1080.0;
             }
-            return v;
+            return 0;
         }
 
         void setVel(State& s, double v, bool override) {
@@ -506,41 +586,107 @@ namespace echo::gdsim {
             }
         }
 
+        // ---------------------------------------------------------------- slopes
+
+        // which way a slope faces for a player of the given gravity (0 up, 1 down, 2 inverted up, 3 inverted down)
+        int slopeOrient(Obj const& o, bool upside) {
+            int r = o.orient;
+            if (upside) {
+                static constexpr int flip[4] = {3, 2, 1, 0};
+                // 0<->3, 1<->2
+                r = flip[r];
+            }
+            return r;
+        }
+
+        double slopeAngle(Obj const& o) {
+            double a = std::atan((2.0 * o.hh) / (2.0 * o.hw));
+            return (o.orient == 1 || o.orient == 3) ? -a : a;
+        }
+
+        double slopeExpectedY(Obj const& o, State const& s, bool hazard) {
+            double ang = slopeAngle(o);
+            double ydist = (o.orient < 2 ? 1.0 : -1.0) * (s.size / 2.f) / std::cos(static_cast<float>(ang));
+            float left = o.x - o.hw;
+            float bottom = o.y - o.hh;
+            float top = o.y + o.hh;
+            float h = 2.f * o.hh;
+            float posRel = (h / (2.f * o.hw)) * (s.x - left);
+            double y;
+            if (ang > 0) {
+                y = bottom + std::min<double>(posRel + ydist, h + s.size / 2.0);
+            }
+            else {
+                y = top - std::min<double>(posRel - ydist, h + s.size / 2.0);
+            }
+            if (hazard) {
+                y += o.orient > 1 ? -4 : 4;
+            }
+            return y;
+        }
+
         // ---------------------------------------------------------------- one physics tick
 
         struct Stepper {
             World const& w;
             explicit Stepper(World const& world) : w(world) {}
 
-            void collideBlock(State& s, State const& prev, Obj const& o, bool breakable) const {
+            void clearSlope(State& s) const {
+                s.slope = -1;
+                s.slopeSince = 0;
+                s.snapDown = false;
+            }
+
+            Obj const& slopeObj(State const& s) const { return w.objs[s.slope]; }
+
+            void collideBlock(State& s, State const& prev, Obj const& o, bool breakable, int idx, int const* pots, int nPots) const {
                 if (s.upside != prev.upside && !s.gravPortal) {
                     return;
                 }
-                float const clip = s.ride == Ride::Ship ? 7.f : 10.f;
+                float clip = (s.ride == Ride::Ship || s.ride == Ride::Ufo) ? 7.f : 10.f;
                 float bottom = gBottom(s);
                 float bTop = s.upside ? -(o.y - o.hh) : o.y + o.hh;
                 float bBottom = s.upside ? -(o.y + o.hh) : o.y - o.hh;
-                bool padHitBefore = !prev.grounded && prev.vy <= 0 && s.vy > 0;
 
+                if (s.slope >= 0 && slopeAngle(slopeObj(s)) > 0) {
+                    bottom = bottom + static_cast<float>(std::sin(slopeAngle(slopeObj(s))) * s.size / 2.0);
+                    clip = 7.f;
+                    if (bTop - bottom < 2.f) {
+                        return;
+                    }
+                }
+                for (int i = 0; i < nPots; ++i) {
+                    Obj const& sl = w.objs[pots[i]];
+                    float blockComp = sl.orient < 2 ? o.y + o.hh : o.y - o.hh;
+                    float slopeComp = sl.orient < 2 ? sl.y - sl.hh : sl.y + sl.hh;
+                    if (blockComp - slopeComp < 2.f) {
+                        return;
+                    }
+                }
+
+                bool padHitBefore = !prev.grounded && prev.vy <= 0 && s.vy > 0;
                 Box inner{s.x, s.y, 4.5f, 4.5f};
                 Obj ob = o;
                 ob.rotated = false;
                 if (overlapObj(inner, ob)) {
                     if (breakable) {
-                        s.used = std::make_shared<Used>(Used{static_cast<int>(&o - w.objs.data()), s.used});
+                        s.used = std::make_shared<Used>(Used{idx, s.used});
                     }
                     else {
                         s.dead = true;
                     }
                     return;
                 }
-                if (bTop - bottom <= clip && (padHitBefore || s.vy <= 0 || s.gravPortal)) {
+                if (s.ride != Ride::Wave && bTop - bottom <= clip && (padHitBefore || s.vy <= 0 || s.gravPortal)) {
                     s.y = s.grav(bTop) + s.grav(s.size * 0.5f);
                     if (!padHitBefore) {
                         s.grounded = true;
                     }
+                    if (s.slope >= 0 && slopeAngle(slopeObj(s)) < 0) {
+                        clearSlope(s);
+                    }
                 }
-                else if (s.ride == Ride::Ship) {
+                else if (s.ride == Ride::Ship || s.ride == Ride::Ufo || s.ride == Ride::Ball) {
                     if (gTop(s) - bBottom <= clip - 1.f && s.vy > 0) {
                         s.y = s.grav(bBottom) - s.grav(s.size * 0.5f);
                         s.vy = 0;
@@ -548,26 +694,209 @@ namespace echo::gdsim {
                 }
             }
 
+            void collideSlope(State& s, State const& prev, Obj const& o, int idx, int* pots, int& nPots) const {
+                if (nPots < 16) {
+                    pots[nPots++] = idx;
+                }
+                double expY = slopeExpectedY(o, s, false);
+                if (o.orient < 2 && expY <= s.y) return;
+                if (o.orient >= 2 && expY >= s.y) return;
+                float slBottom = s.upside ? -(o.y + o.hh) : o.y - o.hh;
+                float slTop = s.upside ? -(o.y - o.hh) : o.y + o.hh;
+                if (s.ride == Ride::Cube && gTop(s) - slBottom < 16.f) return;
+
+                if (s.ride == Ride::Wave) {
+                    s.dead = true;
+                    return;
+                }
+                float left = o.x - o.hw;
+                int go = slopeOrient(o, s.upside);
+                if (prev.slope < 0 && go == 1 && s.vy <= 0 && s.x - left < 0) {
+                    s.y = s.grav(slTop + s.size / 2.f);
+                    s.grounded = true;
+                    return;
+                }
+                if (prev.slope < 0 && go == 2 && s.vy >= 0 && s.x - left < 0) {
+                    s.y = s.grav(slBottom - s.size / 2.f);
+                    s.vy = 0;
+                    return;
+                }
+
+                bool take = s.slope < 0;
+                if (!take) {
+                    Obj const& ps = slopeObj(s);
+                    // the stored slope no longer applies, is the same one, or this one is higher
+                    bool touching = overlapObj(s.box(), ps);
+                    take = !touching || s.slope == idx
+                        || (slopeOrient(ps, s.upside) == go && s.grav(static_cast<float>(expY)) > s.grav(static_cast<float>(slopeExpectedY(ps, s, false))));
+                }
+                if (!take) {
+                    return;
+                }
+                bool hasSlope = prev.slope >= 0;
+                double pAngle = std::atan((prev.vy * kDt) / (kSpeedX[s.speed] * kDt));
+                if (slopeOrient(o, prev.upside) > 1) {
+                    pAngle = -pAngle;
+                }
+                double ang = slopeAngle(o);
+                bool projected = o.orient == 1 ? (pAngle * 5.0 <= ang) : (pAngle <= ang);
+                bool snapDn = o.orient == 1 && s.vy > 0 && s.x - left > 0;
+                bool attach = hasSlope ? s.vy <= 0 : (projected || snapDn);
+                if (attach) {
+                    s.grounded = true;
+                    s.slope = idx;
+                    if (snapDn && !hasSlope) {
+                        s.vy = 0;
+                        s.y = (o.y + o.hh) + s.size / 2.f;
+                        s.snapDown = true;
+                    }
+                    if (s.slopeSince == 0) {
+                        s.slopeSince = prev.time;
+                    }
+                }
+            }
+
+            void collideSlopeHazard(State& s, Obj const& o) const {
+                double expY = slopeExpectedY(o, s, true);
+                if (o.orient < 2 && expY <= s.y) return;
+                if (o.orient >= 2 && expY >= s.y) return;
+                s.dead = true;
+            }
+
+            bool touchesSlopeHazard(State const& s, Obj const& o) const {
+                Box hb{s.x, s.y, s.half(), s.half() + 4.f};
+                if (!overlapObj(hb, o)) {
+                    return false;
+                }
+                double expY = slopeExpectedY(o, s, true);
+                return o.orient < 2 ? expY > s.y : expY < s.y;
+            }
+
+            // after movement: keep the player glued to / eject from the slope it is on
+            void slopeCalc(State& s, State const& prev) const {
+                Obj const& o = slopeObj(s);
+                int go = slopeOrient(o, prev.upside);
+                float top = o.y + o.hh;
+                float slTop = s.upside ? -(o.y - o.hh) : top;
+                double ang = slopeAngle(o);
+                float h = 2.f * o.hh, wdt = 2.f * o.hw;
+
+                if (go == 0) {
+                    if (!overlapObj(s.box(), o)) {
+                        s.act(ActKind::ClearSlope);
+                    }
+                    float prevBottom = prev.upside ? -(s.y + s.half()) : s.y - s.half();
+                    (void)prevBottom;
+                    // bottom of the previous position against this slope's top
+                    float pb = prev.upside ? -(prev.y + prev.half()) : prev.y - prev.half();
+                    float sTopPrev = prev.upside ? -(o.y - o.hh) : top;
+                    if (pb != sTopPrev) {
+                        double e = slopeExpectedY(o, s, false);
+                        s.y = static_cast<float>(prev.upside ? std::min<double>(s.y, e) : std::max<double>(s.y, e));
+                    }
+                    float bot = gBottom(s);
+                    if (s.grounded && (bot == slTop || (bot > slTop && false))) {
+                        double vel = 0.9 * std::min(1.12 / s.gravD(ang), 1.54) * (h * kSpeedX[s.speed] / wdt);
+                        double t = std::clamp(10.0 * (s.time - s.slopeSince), 0.4, 1.0);
+                        if (s.ride == Ride::Ball || s.ride == Ride::Ship) vel *= 0.75;
+                        if (s.ride == Ride::Ufo) vel *= 0.7499;
+                        vel *= t;
+                        s.act(ActKind::EjectUp, vel);
+                    }
+                }
+                else if (go == 1) {
+                    if (s.vy > 0) {
+                        s.act(ActKind::ClearSlope);
+                    }
+                    float pb = prev.upside ? -(prev.y + prev.half()) : prev.y - prev.half();
+                    float prevTop = prev.upside ? -(o.y - o.hh) : top;
+                    if (pb != prevTop || s.snapDown) {
+                        State pst = prev;
+                        s.y = std::max<float>(s.y, static_cast<float>(slopeExpectedY(o, pst, false)));
+                        s.y = static_cast<float>(std::max<double>(std::min<double>(s.y, slopeExpectedY(o, s, false)), o.y - s.size / 2.0));
+                    }
+                    if (s.y + s.half() <= o.y) {
+                        static constexpr double falls[4] = {226.044054, 280.422108, 348.678108, 421.200108};
+                        double vel = -falls[std::min(s.speed, 3)] * (h / wdt);
+                        s.vy = 0;
+                        s.act(ActKind::EjectDown, vel);
+                    }
+                }
+                else if (go == 2) {
+                    if (s.vy < 0) {
+                        s.act(ActKind::ClearSlope);
+                        return;
+                    }
+                    s.vy = 0;
+                    float slBottomTop = s.upside ? -(o.y - o.hh) : top;
+                    if (s.grav(s.y) < slBottomTop) {
+                        s.y = s.grav(std::max<float>(s.grav(s.y), s.grav(static_cast<float>(slopeExpectedY(o, s, false)))));
+                    }
+                    if (s.grav(s.y) >= slBottomTop) {
+                        s.y = s.grav(slBottomTop);
+                        s.vy = roundVel(prev.ay * kDt);
+                        s.act(ActKind::ClearSlope);
+                    }
+                }
+            }
+
+            // ---- portals, orbs and pads
+            void enterVehicle(State& s, State const& prev, Ride next) const {
+                Ride old = prev.ride;
+                s.size = s.mini ? 18.f : 30.f;
+                if (old == Ride::Wave) {
+                    s.vy *= 0.9;
+                }
+                s.ride = next;
+                switch (next) {
+                    case Ride::Cube:
+                        if (old != Ride::Ball) s.vy = s.vy / 2.0;
+                        if (old == Ride::Wave) s.vy = s.vy / 2.0;
+                        if (old == Ride::Ship && s.input) s.buffer = true;
+                        break;
+                    case Ride::Ship:
+                        s.vy = (old == Ride::Ufo || old == Ride::Wave) ? s.vy / 4.0 : s.vy / 2.0;
+                        break;
+                    case Ride::Ball:
+                        if (s.input) s.vbuf = true;
+                        if (old == Ride::Ship || old == Ride::Ufo) s.vy = s.vy / 2.0;
+                        break;
+                    case Ride::Ufo:
+                        if ((old == Ride::Ship || old == Ride::Wave) && s.input) s.buffer = true;
+                        s.vy = s.vy / (old == Ride::Ship ? 4.0 : 2.0);
+                        break;
+                    case Ride::Wave:
+                        s.act(ActKind::WaveSize);
+                        break;
+                }
+            }
+
             void collideEffect(State& s, State const& prev, Obj const& o, int idx) const {
                 auto markUsed = [&]() { s.used = std::make_shared<Used>(Used{idx, s.used}); };
                 switch (o.kind) {
                     case Kind::Orb: {
-                        if (s.buffer || (prev.buffer && !s.button)) {
+                        if (s.buffer || (prev.buffer && !s.button) || (s.ride == Ride::Ball && s.vbuf)) {
                             s.buffer = false;
+                            s.vbuf = false;
                             markUsed();
                             auto k = static_cast<OrbKind>(o.sub);
-                            if (k == OrbKind::Black) {
-                                s.vy = -810.0;
-                            }
-                            else {
-                                s.vy = orbSpeed(k, s.ride, s.mini, s.speed);
-                                s.grounded = false;
-                                if (k == OrbKind::Green) {
-                                    s.velOverride = true;
+                            if (s.ride != Ride::Wave) {
+                                if (k == OrbKind::Black) {
+                                    s.vy = -810.0;
+                                }
+                                else {
+                                    s.vy = orbSpeed(k, s.ride, s.mini, s.speed);
+                                    s.grounded = false;
+                                    if (k == OrbKind::Green) {
+                                        s.velOverride = true;
+                                    }
                                 }
                             }
                             if (k == OrbKind::Blue || k == OrbKind::Green) {
                                 s.upside = !s.upside;
+                            }
+                            if (s.ride == Ride::Ball) {
+                                s.input = false;
                             }
                         }
                         break;
@@ -582,8 +911,13 @@ namespace echo::gdsim {
                                 return;
                             }
                             s.upside = !s.upside;
+                            if (s.ride == Ride::Wave) {
+                                s.vy = -s.vy;
+                            }
                         }
-                        s.vy = padSpeed(k, s.ride, s.mini);
+                        if (s.ride != Ride::Wave) {
+                            s.vy = padSpeed(k, s.ride, s.mini, s.speed);
+                        }
                         s.grounded = false;
                         s.gravPortal = false;
                         markUsed();
@@ -609,22 +943,13 @@ namespace echo::gdsim {
                         break;
                     case Kind::Vehicle: {
                         markUsed();
-                        Ride next = o.sub == 1 ? Ride::Ship : Ride::Cube;
+                        Ride next = static_cast<Ride>(o.sub);
                         if (next != s.ride) {
-                            s.size = s.mini ? 18.f : 30.f;
-                            if (next == Ride::Ship) {
-                                s.vy = s.vy / 2.0;
-                            }
-                            else {
-                                s.vy = s.vy / 2.0;
-                                if (prev.ride == Ride::Ship && s.input) {
-                                    s.buffer = true;
-                                }
-                            }
-                            s.ride = next;
+                            enterVehicle(s, prev, next);
                         }
-                        float bounds = next == Ride::Ship ? 300.f : 1e9f;
-                        s.floorY = std::max(0.f, 30.f * std::ceil((o.y - (std::min(bounds, 1e6f) / 2.f + 30.f)) / 30.f));
+                        float bounds = vehicleBounds(next);
+                        float cap = std::min(bounds, 1e6f);
+                        s.floorY = std::max(0.f, 30.f * std::ceil((o.y - (cap / 2.f + 30.f)) / 30.f));
                         s.ceilY = bounds >= 1e8f ? 1e9f : s.floorY + bounds;
                         break;
                     }
@@ -647,6 +972,7 @@ namespace echo::gdsim {
             State step(State const& prev, bool press) const {
                 State s = prev;
                 s.frame++;
+                s.time += kDt;
                 s.x = static_cast<float>(s.x + kSpeedX[s.speed] * kDt);
                 s.y = static_cast<float>(s.y + s.gravD(s.vy) * kDt);
                 s.grounded = false;
@@ -659,11 +985,28 @@ namespace echo::gdsim {
                     s.input = press;
                     s.buffer = press;
                 }
-                if (s.upside != prev.upside) {
-                    // nothing: gravity only changes inside collisions
+
+                // actions queued by the previous tick
+                for (int i = 0; i < s.nActs; ++i) {
+                    Action a = s.acts[i];
+                    switch (a.kind) {
+                        case ActKind::WaveSize: s.size = s.mini ? 6.f : 10.f; break;
+                        case ActKind::ClearSlope: clearSlope(s); break;
+                        case ActKind::EjectUp: s.vy = roundVel(a.v); clearSlope(s); break;
+                        case ActKind::EjectDown: s.vy = a.v; clearSlope(s); break;
+                        default: break;
+                    }
+                }
+                s.nActs = 0;
+
+                int pots[16];
+                int nPots = 0;
+
+                // a downhill slope keeps the player grounded
+                if (s.slope >= 0 && slopeOrient(slopeObj(s), s.upside) == 1) {
+                    s.grounded = true;
                 }
 
-                // grab the three nearby sections
                 size_t cur = static_cast<size_t>(std::clamp(static_cast<int>(s.x / kSection), 0, static_cast<int>(w.sections.size()) - 1));
                 Section const* secs[3] = {nullptr, nullptr, nullptr};
                 if (!w.sections.empty()) {
@@ -672,7 +1015,7 @@ namespace echo::gdsim {
                     if (cur + 1 < w.sections.size()) secs[2] = &w.sections[cur + 1];
                 }
 
-                // portals, orbs, pads, breakables in level order
+                // portals, orbs and pads, in level order
                 for (auto sec : secs) {
                     if (!sec) continue;
                     for (int idx : sec->others) {
@@ -689,18 +1032,34 @@ namespace echo::gdsim {
                         }
                     }
                 }
-                // blocks, last to first
+                // blocks and slopes, last to first
                 for (int i = 2; i >= 0; --i) {
                     if (!secs[i] || s.dead || s.stopped) continue;
                     for (auto it = secs[i]->blocks.rbegin(); it != secs[i]->blocks.rend(); ++it) {
                         if (s.dead) break;
-                        Obj const& o = w.objs[*it];
-                        if (overlapObj(s.box(), o)) {
-                            collideBlock(s, prev, o, false);
+                        int idx = *it;
+                        Obj const& o = w.objs[idx];
+                        switch (o.kind) {
+                            case Kind::Block:
+                                if (overlapObj(s.box(), o)) collideBlock(s, prev, o, false, idx, pots, nPots);
+                                break;
+                            case Kind::Breakable:
+                                if (!wasUsed(s.used, idx) && overlapObj(s.box(), o)) collideBlock(s, prev, o, true, idx, pots, nPots);
+                                break;
+                            case Kind::Slope:
+                                if (overlapObj(s.box(), o)) collideSlope(s, prev, o, idx, pots, nPots);
+                                break;
+                            case Kind::SlopeHaz:
+                                if (touchesSlopeHazard(s, o)) {
+                                    collideSlopeHazard(s, o);
+                                }
+                                break;
+                            default:
+                                break;
                         }
                     }
                 }
-                // hazards
+                // spikes and saws
                 for (auto sec : secs) {
                     if (!sec) continue;
                     for (int idx : sec->hazards) {
@@ -747,19 +1106,22 @@ namespace echo::gdsim {
                     s.coyote = INT_MAX;
                 }
 
-                if (s.ride == Ride::Cube) {
-                    cubeUpdate(s, prev);
-                }
-                else {
-                    shipUpdate(s, prev);
+                switch (s.ride) {
+                    case Ride::Cube: cubeUpdate(s, prev); break;
+                    case Ride::Ship: shipUpdate(s); break;
+                    case Ride::Ball: ballUpdate(s, prev); break;
+                    case Ride::Ufo: ufoUpdate(s); break;
+                    case Ride::Wave: s.ay = 0; s.buffer = false; break;
                 }
 
                 if (!s.velOverride) {
                     double newVel = s.vy + s.ay * kDt;
-                    // the cube leaves a ledge one tick earlier than a plain integration would
                     if (!s.grounded && prev.grounded && ((!s.input && (prev.button || !s.button)) || s.buffer)
                         && prevBottomNow > prevFloor && s.size == prev.size) {
                         s.y = static_cast<float>(s.y + roundVel(prev.gravD(prev.ay) * kDt) * kDt);
+                        if (s.gravPortal && s.ride != Ride::Ship) {
+                            newVel = -newVel;
+                        }
                         if (s.vy == 0) {
                             newVel += roundVel(prev.ay * kDt);
                         }
@@ -770,21 +1132,59 @@ namespace echo::gdsim {
                     s.vy = roundVel(s.vy);
                 }
 
-                if (s.ride == Ride::Cube) {
-                    if (s.vy < -810.0) {
-                        s.vy = -810.0;
-                    }
+                if (s.slope >= 0) {
+                    slopeCalc(s, prev);
                 }
-                else {
-                    s.buffer = false;
-                    double lo = s.mini ? -406.566 : -345.6;
-                    double hi = s.mini ? 508.248 : 432.0;
-                    s.vy = std::clamp(s.vy, lo, hi);
-                    if (gTop(s) > gCeil(s)) {
-                        if (s.vy > 0) {
-                            setVel(s, 0, false);
+
+                clampVehicle(s);
+            }
+
+            void clampVehicle(State& s) const {
+                switch (s.ride) {
+                    case Ride::Cube: {
+                        if (s.vy < -810.0) s.vy = -810.0;
+                        float innerTop = s.upside ? -(s.y - 4.5f) : s.y + 4.5f;
+                        if (innerTop >= gCeil(s)) s.dead = true;
+                        break;
+                    }
+                    case Ride::Ship:
+                    case Ride::Ufo: {
+                        if (s.ride == Ride::Ship) {
+                            s.buffer = false;
                         }
-                        s.y = s.grav(gCeil(s)) - s.grav(s.size * 0.5f);
+                        double lo = s.mini ? -406.566 : -345.6;
+                        double hi = s.mini ? 508.248 : 432.0;
+                        s.vy = std::clamp(s.vy, lo, hi);
+                        if (s.ride == Ride::Ufo) {
+                            s.input = s.button;
+                        }
+                        if (gTop(s) > gCeil(s)) {
+                            if (s.vy > 0) setVel(s, 0, false);
+                            s.y = s.grav(gCeil(s)) - s.grav(s.size * 0.5f);
+                        }
+                        break;
+                    }
+                    case Ride::Ball: {
+                        s.vy = std::clamp(s.vy, -810.0, 810.0);
+                        if (s.grav(s.y) >= gCeil(s) && s.vy > 0) {
+                            setVel(s, 0, true);
+                            if (s.input) s.upside = !s.upside;
+                        }
+                        break;
+                    }
+                    case Ride::Wave: {
+                        float top = s.grav(s.y + s.grav(s.size));
+                        float bottom = s.grav(s.y - s.grav(s.size));
+                        s.vy = (s.input ? 1.0 : -1.0) * kSpeedX[s.speed] * (s.mini ? 2.0 : 1.0);
+                        if (bottom <= gFloor(s)) {
+                            s.y = s.grav(gFloor(s) + s.size);
+                            if (bottom == gFloor(s) && !s.input) s.vy = 0;
+                        }
+                        else if (top >= gCeil(s)) {
+                            s.y = s.grav(gCeil(s) - s.size);
+                            if (top == gCeil(s) && s.input) s.vy = 0;
+                        }
+                        break;
                     }
                 }
             }
@@ -809,12 +1209,20 @@ namespace echo::gdsim {
                     s.buffer = false;
                 }
                 if (jump) {
-                    setVel(s, kCubeJump[s.speed], prev.input);
+                    if (s.slope >= 0 && slopeObj(s).orient == 0) {
+                        Obj const& o = slopeObj(s);
+                        double t = std::clamp(10.0 * (s.time - s.slopeSince), 0.4, 1.0);
+                        double v = 0.9 * std::min(1.12 / slopeAngle(o), 1.54) * (o.hh * kSpeedX[s.speed] / o.hw);
+                        setVel(s, 0.25 * t * v + kCubeJump[s.speed], prev.input);
+                    }
+                    else {
+                        setVel(s, kCubeJump[s.speed], prev.input);
+                    }
                     s.grounded = false;
                 }
             }
 
-            void shipUpdate(State& s, State const&) const {
+            void shipUpdate(State& s) const {
                 s.buffer = false;
                 if (s.grounded) {
                     setVel(s, 0, !s.input);
@@ -828,6 +1236,65 @@ namespace echo::gdsim {
                 }
                 if (s.grav(s.y) >= gCeil(s)) {
                     setVel(s, 0, false);
+                }
+            }
+
+            void ballUpdate(State& s, State const& prev) const {
+                if (!prev.velOverride || prev.slope >= 0) {
+                    s.ay = -1676.46672;
+                }
+                if (!s.input) {
+                    s.vbuf = false;
+                }
+                bool jump = false;
+                if (s.grounded) {
+                    if (s.input && (prev.buffer || !prev.input || s.vbuf)) {
+                        jump = true;
+                    }
+                    else {
+                        setVel(s, 0, true);
+                    }
+                    s.buffer = false;
+                }
+                else if (s.buffer && s.coyote < (s.upside ? 16 : 1)) {
+                    jump = true;
+                }
+                if (jump) {
+                    static constexpr double jumpV[5] = {-172.044007, -181.11601, -185.00401, -181.92601, -181.92601};
+                    double nv = jumpV[s.speed];
+                    if (s.slope >= 0 && slopeObj(s).orient == 0) {
+                        Obj const& o = slopeObj(s);
+                        nv -= s.gravD(0.300000001 * roundVel(0.16875 * std::min(1.12 / slopeAngle(o), 1.54) * (o.hh * kSpeedX[s.speed] / o.hw)));
+                    }
+                    s.upside = !s.upside;
+                    setVel(s, nv, prev.buffer || s.vbuf);
+                    s.vbuf = false;
+                    s.buffer = false;
+                    s.input = false;
+                    s.roundV = false;
+                }
+            }
+
+            void ufoUpdate(State& s) const {
+                if (s.buffer) {
+                    s.vy = std::max(s.vy, s.mini ? 358.992 : 371.034);
+                    s.velOverride = true;
+                    s.buffer = false;
+                    s.grounded = false;
+                }
+                else {
+                    if (s.vy > s.gravD(kShipKnee[s.speed])) {
+                        s.ay = s.mini ? -1969.92 : -1671.84;
+                    }
+                    else {
+                        s.ay = s.mini ? -1308.96 : -1114.56;
+                    }
+                    if (s.grounded) {
+                        setVel(s, 0, true);
+                    }
+                    if (s.button) {
+                        s.input = false;
+                    }
                 }
             }
         };
@@ -925,7 +1392,7 @@ namespace echo::gdsim {
         out.length = world.length;
         if (world.unsupportedMode >= 0) {
             out.stopped = true;
-            out.note = "The level starts in a game mode the simulator does not support (only cube and ship)";
+            out.note = "The level starts in a game mode the simulator does not support (cube, ship, ball, ufo and wave are supported)";
             finish();
             return;
         }

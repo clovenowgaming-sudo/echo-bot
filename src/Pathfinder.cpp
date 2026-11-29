@@ -76,10 +76,13 @@ namespace echo {
         m_budgetMs = std::clamp(cfg::number("pf-ms", 12.0), 2.0, 40.0);
 
         m_plan.clear();
+        m_seed.clear();
         if (seed) {
             for (auto const& tg : *seed) {
                 m_plan.push_back({tg.tick, tg.down, tg.tick, 0});
             }
+            m_seed = m_plan;
+            m_back = std::max<uint32_t>(m_back, 360);
         }
         m_snaps.clear();
         m_stack.clear();
@@ -102,6 +105,7 @@ namespace echo {
         sim::clearFlags();
 
         FMODAudioEngine::sharedEngine()->pauseAllMusic(true);
+        m_selfTest = true;
         m_active = true;
         notify(seed ? "Verifying the simulated path in game" : "Pathfinder started");
     }
@@ -130,7 +134,72 @@ namespace echo {
         m_active = false;
         m_snaps.clear();
         sim::clearFlags();
+        this->removeHud();
         FMODAudioEngine::sharedEngine()->resumeAllMusic();
+    }
+
+    void Pathfinder::runSelfTest(PlayLayer* pl) {
+        m_selfTest = false;
+        if (!pl->m_player1) {
+            this->fail(pl, "no player object");
+            return;
+        }
+        auto snap = sim::capture(pl, 0);
+        if (!snap) {
+            this->fail(pl, "self-test: the game returned no checkpoint");
+            return;
+        }
+        uint32_t const t0 = State::tickOf(pl);
+        float const x0 = pl->m_player1->getPositionX();
+        for (int i = 0; i < 10; ++i) {
+            sim::tick(pl, false);
+        }
+        uint32_t const t1 = State::tickOf(pl);
+        float const x1 = pl->m_player1->getPositionX();
+        sim::restore(pl, snap);
+        uint32_t const t2 = State::tickOf(pl);
+        float const x2 = pl->m_player1->getPositionX();
+        log::info("Pathfinder self-test: tick {} -> {} -> {}, x {} -> {} -> {}", t0, t1, t2, x0, x1, x2);
+
+        if (t1 < t0 + 8) {
+            this->fail(pl, fmt::format("self-test: the game did not advance (tick {} -> {})", t0, t1));
+            return;
+        }
+        if (!(x1 > x0)) {
+            this->fail(pl, fmt::format("self-test: the player did not move (x {} -> {})", x0, x1));
+            return;
+        }
+        if (t2 != t0 || std::abs(x2 - x0) > 0.05f) {
+            this->fail(pl, fmt::format("self-test: loading a checkpoint did not restore the level (tick {} -> {}, x {:.2f} -> {:.2f})", t0, t2, x0, x2));
+            return;
+        }
+        notify("Pathfinder self-test passed");
+    }
+
+    void Pathfinder::removeHud() {
+        if (m_hud) {
+            m_hud->removeFromParent();
+            m_hud = nullptr;
+        }
+    }
+
+    void Pathfinder::updateHud(PlayLayer* pl) {
+        if (!m_hud) {
+            auto scene = CCDirector::get()->getRunningScene();
+            if (!scene) {
+                return;
+            }
+            m_hud = Ref<CCLabelBMFont>(CCLabelBMFont::create("", "bigFont.fnt"));
+            m_hud->setScale(0.35f);
+            m_hud->setAnchorPoint({0.5f, 1.f});
+            m_hud->setPosition({CCDirector::get()->getWinSize().width / 2.f, CCDirector::get()->getWinSize().height - 4.f});
+            scene->addChild(m_hud, 100000);
+        }
+        (void)pl;
+        static unsigned frame = 0;
+        if (++frame % 6 == 0) {
+            m_hud->setString(("Pathfinder  " + this->status()).c_str());
+        }
     }
 
     void Pathfinder::pushSnap(PlayLayer* pl) {
@@ -301,6 +370,12 @@ namespace echo {
             m_stack.erase(m_stack.begin());
         }
 
+        // keep what the simulator planned for after the window we just verified
+        for (auto const& sg : m_seed) {
+            if (sg.tick > target) {
+                tmp.push_back(sg);
+            }
+        }
         m_plan = std::move(tmp);
         this->dropSnapsAfter(t0);
         m_t = t;
@@ -319,6 +394,11 @@ namespace echo {
             m_active = false;
             return;
         }
+        if (m_selfTest) {
+            this->runSelfTest(pl);
+            return;
+        }
+        this->updateHud(pl);
         double const deadline = nowMs() + m_budgetMs;
         do {
             if (m_phase == Phase::Forward) {
@@ -455,6 +535,7 @@ namespace echo {
         m_phase = Phase::Forward;
         m_snaps.clear();
         sim::clearFlags();
+        this->removeHud();
         FMODAudioEngine::sharedEngine()->resumeAllMusic();
 
         if (pl) {

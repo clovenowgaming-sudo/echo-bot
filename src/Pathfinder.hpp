@@ -67,6 +67,9 @@ namespace echo {
         Phase m_phase = Phase::Forward;
 
         PfPlan m_plan;
+        PfPlan m_seed;                 // plan handed over by the simulator (kept for later ticks)
+        bool m_selfTest = false;
+        geode::Ref<cocos2d::CCLabelBMFont> m_hud;
         std::deque<sim::Snap> m_snaps;
         std::vector<Decision> m_stack;
         uint32_t m_t = 0;
@@ -95,6 +98,9 @@ namespace echo {
         void dropSnapsAfter(uint32_t tick);
         void finish(PlayLayer* pl, bool complete);
         void fail(PlayLayer* pl, std::string const& why);
+        void runSelfTest(PlayLayer* pl);
+        void updateHud(PlayLayer* pl);
+        void removeHud();
         Macro toMacro() const;
         static std::string saveMacroAs(Macro& macro, std::string const& level, char const* suffix);
     };

@@ -1,5 +1,10 @@
 # Changelog
 
+## v2.11.0
+- Simulator now covers cube, ship, ball, ufo and wave, all orbs and pads for each of them, slopes (uphill, downhill, inverted, hazard slopes), breakable blocks, and gravity / size / speed / mode portals. Robot, spider, dual mode and teleport portals still end the simulated part.
+- When the simulator stops or is slightly off, the in-game search now keeps the rest of the simulated plan and repairs it with a much wider window (up to 360 ticks back).
+- The in-game Pathfinder runs a self-test first (does the game advance, does a checkpoint restore the level) and says exactly what failed; progress is shown on screen while it runs.
+
 ## v2.10.0
 - Show Hitboxes now uses Echo's own drawing (blue solids, red hazards and saws, orange breakables, green orbs / pads / portals, red + green player boxes). The game's debug draw is not used or enabled.
 - New Echo simulator (GdSim): a from-scratch physics simulation of cube and ship movement, blocks, spikes, saws, orbs, pads and gravity / size / speed / cube / ship portals. It runs on its own thread, millions of ticks per second.
