@@ -125,20 +125,6 @@ class $modify(EchoGameLayer, GJBaseGameLayer) {
         GJBaseGameLayer::handleButton(down, button, isPlayer1);
     }
 
-    // Show Hitboxes: force the game's own debug drawing on (and its node visible).
-    void updateDebugDraw() {
-        if (sim::running()) {
-            return;   // purely visual, skip it while simulating
-        }
-        if (cfg::flag("hitboxes") && State::isActiveLayer(this)) {
-            m_isDebugDrawEnabled = true;
-            if (m_debugDrawNode) {
-                m_debugDrawNode->setVisible(true);
-            }
-        }
-        GJBaseGameLayer::updateDebugDraw();
-    }
-
     void shakeCamera(float duration, float strength, float interval) {
         if (cfg::flag("no-shake")) {
             return;
@@ -299,19 +285,6 @@ class $modify(EchoPlayLayer, PlayLayer) {
         (m_uiLayer ? static_cast<CCNode*>(m_uiLayer) : static_cast<CCNode*>(this))->addChild(info, 50);
         m_fields->info = info;
 
-        if (cfg::flag("hitboxes")) {
-            this->updateDebugDrawSettings();
-        }
-    }
-
-    void updateDebugDrawSettings() {
-        PlayLayer::updateDebugDrawSettings();
-        if (cfg::flag("hitboxes")) {
-            m_isDebugDrawEnabled = true;
-            if (m_debugDrawNode) {
-                m_debugDrawNode->setVisible(true);
-            }
-        }
     }
 
     // Eclipse-style HUD block. Called from postUpdate.
@@ -405,6 +378,7 @@ class $modify(EchoPlayLayer, PlayLayer) {
         }
         this->updateInfo();
         visuals::updateTrail(this);
+        visuals::updateHitboxes(this);
 
         auto& s = State::get();
         if (m_fields->watermark) {
@@ -504,6 +478,7 @@ class $modify(EchoScheduler, CCScheduler) {
         CCScheduler::update(dt * static_cast<float>(effectiveSpeed()));
 
         // Pathfinder and trajectory run here, after the game finished its own frame
+        Pathfinder::get().poll(PlayLayer::get());
         if (auto pl = PlayLayer::get()) {
             if (Pathfinder::get().active()) {
                 Pathfinder::get().drive(pl);

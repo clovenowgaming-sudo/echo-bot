@@ -40,6 +40,9 @@ namespace echo {
     }
 
     std::string Pathfinder::status() const {
+        if (m_simWaiting) {
+            return "Simulating: " + gdsim::SimSearch::get().status();
+        }
         if (!m_active) {
             return m_error.empty() ? std::string("Idle") : m_error;
         }
@@ -50,7 +53,7 @@ namespace echo {
         );
     }
 
-    void Pathfinder::start() {
+    void Pathfinder::start(std::vector<gdsim::Toggle> const* seed) {
         auto& s = State::get();
         auto pl = PlayLayer::get();
         if (m_active) {
@@ -73,6 +76,11 @@ namespace echo {
         m_budgetMs = std::clamp(cfg::number("pf-ms", 12.0), 2.0, 40.0);
 
         m_plan.clear();
+        if (seed) {
+            for (auto const& tg : *seed) {
+                m_plan.push_back({tg.tick, tg.down, tg.tick, 0});
+            }
+        }
         m_snaps.clear();
         m_stack.clear();
         m_t = 0;
@@ -95,10 +103,16 @@ namespace echo {
 
         FMODAudioEngine::sharedEngine()->pauseAllMusic(true);
         m_active = true;
-        notify("Pathfinder started");
+        notify(seed ? "Verifying the simulated path in game" : "Pathfinder started");
     }
 
     void Pathfinder::stop(bool keepPartial) {
+        if (m_simWaiting) {
+            gdsim::SimSearch::get().cancel();
+            m_simWaiting = false;
+            notify("Simulation cancelled");
+            return;
+        }
         if (!m_active) {
             return;
         }
@@ -332,6 +346,109 @@ namespace echo {
         return m;
     }
 
+    std::string Pathfinder::saveMacroAs(Macro& macro, std::string const& level, char const* suffix) {
+        std::string base = sanitizeName(level);
+        if (base.empty()) {
+            base = "level";
+        }
+        base += suffix;
+        std::string name = base;
+        for (int n = 2; n < 1000; ++n) {
+            std::error_code ec;
+            if (!std::filesystem::exists(macroDir() + "/" + name + ".echo", ec)) {
+                break;
+            }
+            name = base + "_" + std::to_string(n);
+        }
+        macro.name = name;
+        (void)utils::file::createDirectoryAll(macroDir());
+        auto res = macro.save(macroDir() + "/" + name + ".echo");
+        if (res.isErr()) {
+            notify("Could not save the macro: " + res.unwrapErr(), true);
+            return {};
+        }
+        return name;
+    }
+
+    void Pathfinder::startSim() {
+        auto pl = PlayLayer::get();
+        if (m_active || m_simWaiting) {
+            return;
+        }
+        if (!pl || !pl->m_level) {
+            notify("Open a level first", true);
+            return;
+        }
+        if (gdsim::SimSearch::get().running()) {
+            notify("The previous simulation is still stopping, try again in a moment", true);
+            return;
+        }
+        std::string text;
+        try {
+            text = std::string(ZipUtils::decompressString(pl->m_level->m_levelString, true, 0));
+        }
+        catch (...) {
+            text.clear();
+        }
+        if (text.size() < 20) {
+            notify("This level has no level data to simulate", true);
+            return;
+        }
+        m_error.clear();
+        m_simLevel = std::string(pl->m_level->m_levelName);
+        double limit = std::clamp(cfg::number("pf-sim-time", 60.0), 5.0, 1800.0);
+        gdsim::SimSearch::get().start(std::move(text), limit);
+        m_simWaiting = true;
+        notify("Simulating the level...");
+    }
+
+    void Pathfinder::poll(PlayLayer* pl) {
+        auto& ss = gdsim::SimSearch::get();
+        if (!m_simWaiting) {
+            if (ss.hasResult()) {
+                (void)ss.takeResult();   // result of a cancelled search
+            }
+            return;
+        }
+        if (!ss.hasResult()) {
+            return;
+        }
+        m_simWaiting = false;
+        auto r = ss.takeResult();
+
+        if (r.toggles.empty() && !r.completed) {
+            m_error = "Sim: " + r.note;
+            notify("Simulation: " + r.note, true);
+            return;
+        }
+
+        Macro macro;
+        macro.fps = 240;
+        for (auto const& tg : r.toggles) {
+            Input in;
+            in.frame = tg.tick;
+            in.sub = 0;
+            in.button = 1;
+            in.down = tg.down;
+            in.player2 = false;
+            macro.inputs.push_back(in);
+        }
+        macro.sortInputs();
+        auto clicks = macro.clicks().size();
+        std::string name = saveMacroAs(macro, m_simLevel, r.completed ? "-sim" : "-sim-partial");
+        if (!name.empty()) {
+            State::get().macro = macro;
+            State::get().playIndex = 0;
+            notify(fmt::format("Simulation {}: {} clicks saved as {} ({})",
+                r.completed ? "finished" : "stopped", clicks, name, r.note), !r.completed);
+        }
+
+        // the game itself has the last word: replay the plan there and repair it where it differs
+        if (cfg::flag("pf-verify", true) && pl && State::get().mode == Mode::Idle) {
+            this->start(&r.toggles);
+        }
+    }
+
     void Pathfinder::finish(PlayLayer* pl, bool complete) {
         bool const hadPlan = !m_plan.empty();
         m_active = false;
@@ -354,24 +471,8 @@ namespace echo {
         }
 
         Macro macro = this->toMacro();
-        std::string base = sanitizeName(m_level);
-        if (base.empty()) {
-            base = "level";
-        }
-        base += complete ? "-pathfinder" : "-partial";
-        std::string name = base;
-        for (int n = 2; n < 1000; ++n) {
-            std::error_code ec;
-            if (!std::filesystem::exists(macroDir() + "/" + name + ".echo", ec)) {
-                break;
-            }
-            name = base + "_" + std::to_string(n);
-        }
-        macro.name = name;
-        (void)utils::file::createDirectoryAll(macroDir());
-        auto res = macro.save(macroDir() + "/" + name + ".echo");
-        if (res.isErr()) {
-            notify("Could not save the macro: " + res.unwrapErr(), true);
+        std::string name = saveMacroAs(macro, m_level, complete ? "-pathfinder" : "-partial");
+        if (name.empty()) {
             return;
         }
         auto clicks = macro.clicks().size();

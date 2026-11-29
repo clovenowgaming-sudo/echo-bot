@@ -12,6 +12,10 @@ namespace echo::visuals {
     // Call once per frame from the scheduler hook (outside of any game update).
     void updateTrajectory(PlayLayer* pl);
 
+    // Echo's own hitbox display (does not use the game's debug draw).
+    // Call from PlayLayer::postUpdate (not while a simulated tick runs).
+    void updateHitboxes(PlayLayer* pl);
+
     // Removes everything drawn.
     void clearAll();
 

@@ -26,15 +26,6 @@ namespace echo {
     static constexpr int kTabCount = 7;
     static int s_lastTab = 0;
 
-    static void refreshHitboxes(bool) {
-        if (auto pl = PlayLayer::get()) {
-            pl->updateDebugDrawSettings();
-            if (!cfg::flag("hitboxes") && pl->m_debugDrawNode) {
-                pl->m_debugDrawNode->clear();
-            }
-        }
-    }
-
     static Feature const kPlayerFeatures[] = {
         {"icon-bypass", "Icon Bypass", false, nullptr},
         {"noclip", "Noclip", false, nullptr},
@@ -44,7 +35,7 @@ namespace echo {
     static Feature const kLevelFeatures[] = {
         {"no-shake", "No Camera Shake", false, nullptr},
         {"no-mirror", "No Mirror Portal", false, nullptr},
-        {"hitboxes", "Show Hitboxes", false, refreshHitboxes},
+        {"hitboxes", "Show Hitboxes", false, nullptr},
         {"hide-attempts", "Hide Attempts", false, nullptr},
         {"hide-progress", "Hide Progress Bar", false, nullptr},
         {"hide-percent", "Hide Percentage", false, nullptr},
@@ -529,12 +520,16 @@ namespace echo {
     }
 
     void EchoPopup::buildPath(CCMenu* menu) {
-        // row 0: start / stop
-        this->addButton(menu, "Start Pathfinder", {kW * 0.30f, rowY(0)}, 0.45f, [this]() {
+        // row 0: start (simulator) / start (in game) / stop
+        this->addButton(menu, "Sim Search", {kW * 0.20f, rowY(0)}, 0.4f, [this]() {
+            Pathfinder::get().startSim();
+            this->refresh();
+        });
+        this->addButton(menu, "In-Game", {kW * 0.50f, rowY(0)}, 0.4f, [this]() {
             Pathfinder::get().start();
             this->onClose(nullptr);
         });
-        this->addButton(menu, "Stop", {kW * 0.72f, rowY(0)}, 0.45f, [this]() {
+        this->addButton(menu, "Stop", {kW * 0.80f, rowY(0)}, 0.4f, [this]() {
             Pathfinder::get().stop(true);
             this->refresh();
         });
@@ -568,21 +563,28 @@ namespace echo {
             cfg::number("traj-len", 60.0), [](double v) { cfg::setNumber("traj-len", v); });
 
         // row 4-5: search settings
-        label("Lookahead", kLeftX - 16.f, 4);
-        this->addNumberInput(menu, {kLeftX + 110.f, rowY(4)}, 70.f, "40",
+        label("Sim time s", kLeftX - 16.f, 4);
+        this->addNumberInput(menu, {kLeftX + 110.f, rowY(4)}, 70.f, "60",
+            cfg::number("pf-sim-time", 60.0), [](double v) { cfg::setNumber("pf-sim-time", v); });
+        label("Lookahead", kRightX + 10.f, 4);
+        this->addNumberInput(menu, {kRightX + 110.f, rowY(4)}, 70.f, "40",
             cfg::number("pf-ahead", 40.0), [](double v) { cfg::setNumber("pf-ahead", v); });
-        label("Max back", kRightX + 10.f, 4);
-        this->addNumberInput(menu, {kRightX + 110.f, rowY(4)}, 70.f, "120",
-            cfg::number("pf-back", 120.0), [](double v) { cfg::setNumber("pf-back", v); });
 
-        label("Budget ms", kLeftX - 16.f, 5);
-        this->addNumberInput(menu, {kLeftX + 110.f, rowY(5)}, 70.f, "12",
+        label("Max back", kLeftX - 16.f, 5);
+        this->addNumberInput(menu, {kLeftX + 110.f, rowY(5)}, 70.f, "120",
+            cfg::number("pf-back", 120.0), [](double v) { cfg::setNumber("pf-back", v); });
+        label("Budget ms", kRightX + 10.f, 5);
+        this->addNumberInput(menu, {kRightX + 110.f, rowY(5)}, 70.f, "12",
             cfg::number("pf-ms", 12.0), [](double v) { cfg::setNumber("pf-ms", v); });
 
-        auto hint = CCLabelBMFont::create("Open a level, then Start. Trajectory only shows while idle.", "chatFont.fnt");
-        hint->setScale(0.45f);
+        // row 6: verify in game
+        this->addToggle(menu, "Verify in game after Sim", {kLeftX, rowY(6)}, cfg::flag("pf-verify", true),
+            [](bool on) { cfg::setFlag("pf-verify", on); });
+
+        auto hint = CCLabelBMFont::create("Sim = fast, runs on a thread. Lookahead / Max back / Budget apply to the in-game search.", "chatFont.fnt");
+        hint->setScale(0.4f);
         hint->setOpacity(170);
-        hint->setPosition({kW / 2.f, rowY(6) - 4.f});
+        hint->setPosition({kW / 2.f, rowY(6) - 22.f});
         m_content->addChild(hint);
     }
 

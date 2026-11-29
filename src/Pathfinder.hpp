@@ -1,5 +1,6 @@
 #pragma once
 
+#include "GdSim.hpp"
 #include "Macro.hpp"
 #include "Sim.hpp"
 
@@ -30,10 +31,16 @@ namespace echo {
         static Pathfinder& get();
 
         bool active() const { return m_active; }
+        bool simBusy() const { return m_simWaiting; }
         // True while Pathfinder itself is allowed to restart the level.
         bool resetAllowed() const { return m_resetAllowed; }
 
-        void start();
+        // In-game search (checkpoints). `seed` is an optional starting plan to verify and repair.
+        void start(std::vector<gdsim::Toggle> const* seed = nullptr);
+        // Fast search in Echo's own simulator (background thread), then optionally verified in game.
+        void startSim();
+        // Called every frame from the scheduler hook (pl may be null outside a level).
+        void poll(PlayLayer* pl);
         // Stops the search. With `keepPartial` the plan found so far is saved as "<level>-partial".
         void stop(bool keepPartial);
         // Stops without touching the level or saving anything (used when the level is being left).
@@ -70,6 +77,8 @@ namespace echo {
         uint64_t m_evals = 0;
         uint64_t m_simTicks = 0;
         std::string m_level;
+        bool m_simWaiting = false;
+        std::string m_simLevel;
         std::string m_error;
         int m_stalls = 0;
 
@@ -87,6 +96,7 @@ namespace echo {
         void finish(PlayLayer* pl, bool complete);
         void fail(PlayLayer* pl, std::string const& why);
         Macro toMacro() const;
+        static std::string saveMacroAs(Macro& macro, std::string const& level, char const* suffix);
     };
 
 }

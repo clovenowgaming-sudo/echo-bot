@@ -20,6 +20,7 @@ namespace echo::visuals {
         std::deque<Box> g_trail;
         Ref<CCDrawNode> g_trailNode;
         Ref<CCDrawNode> g_trajNode;
+        Ref<CCDrawNode> g_hitNode;
         PlayLayer* g_owner = nullptr;
         unsigned g_frame = 0;
 
@@ -34,6 +35,7 @@ namespace echo::visuals {
             if (g_owner != pl) {
                 g_trailNode = nullptr;
                 g_trajNode = nullptr;
+                g_hitNode = nullptr;
                 g_trail.clear();
                 g_owner = pl;
             }
@@ -66,7 +68,142 @@ namespace echo::visuals {
         if (g_trajNode) {
             g_trajNode->clear();
         }
+        if (g_hitNode) {
+            g_hitNode->clear();
+        }
         g_trail.clear();
+    }
+
+    // ---------------------------------------------------------------- hitboxes
+
+    namespace {
+        void drawQuad(CCDrawNode* n, CCPoint const* v, ccColor4F fill, ccColor4F border) {
+            n->drawPolygon(const_cast<CCPoint*>(v), 4, fill, 0.6f, border);
+        }
+
+        void drawRectBox(CCDrawNode* n, CCRect const& r, ccColor4F fill, ccColor4F border) {
+            CCPoint v[4] = {
+                {r.getMinX(), r.getMinY()}, {r.getMaxX(), r.getMinY()},
+                {r.getMaxX(), r.getMaxY()}, {r.getMinX(), r.getMaxY()},
+            };
+            drawQuad(n, v, fill, border);
+        }
+
+        // blue = solid, red = hazard, orange = breakable, green = orbs / pads / portals
+        bool colorsFor(GameObjectType type, ccColor4F& fill, ccColor4F& border) {
+            switch (type) {
+                case GameObjectType::Solid:
+                case GameObjectType::Slope:
+                    border = {0.25f, 0.55f, 1.f, 1.f};
+                    fill = {0.25f, 0.55f, 1.f, 0.12f};
+                    return true;
+                case GameObjectType::Hazard:
+                    border = {1.f, 0.2f, 0.2f, 1.f};
+                    fill = {1.f, 0.2f, 0.2f, 0.18f};
+                    return true;
+                case GameObjectType::Breakable:
+                    border = {1.f, 0.6f, 0.2f, 1.f};
+                    fill = {1.f, 0.6f, 0.2f, 0.12f};
+                    return true;
+                case GameObjectType::InverseGravityPortal:
+                case GameObjectType::NormalGravityPortal:
+                case GameObjectType::ShipPortal:
+                case GameObjectType::CubePortal:
+                case GameObjectType::YellowJumpPad:
+                case GameObjectType::PinkJumpPad:
+                case GameObjectType::GravityPad:
+                case GameObjectType::YellowJumpRing:
+                case GameObjectType::PinkJumpRing:
+                case GameObjectType::GravityRing:
+                case GameObjectType::InverseMirrorPortal:
+                case GameObjectType::NormalMirrorPortal:
+                case GameObjectType::BallPortal:
+                case GameObjectType::RegularSizePortal:
+                case GameObjectType::MiniSizePortal:
+                case GameObjectType::UfoPortal:
+                case GameObjectType::DualPortal:
+                case GameObjectType::SoloPortal:
+                case GameObjectType::WavePortal:
+                case GameObjectType::RobotPortal:
+                case GameObjectType::TeleportPortal:
+                case GameObjectType::GreenRing:
+                case GameObjectType::SpiderPortal:
+                case GameObjectType::RedJumpPad:
+                case GameObjectType::RedJumpRing:
+                case GameObjectType::DropRing:
+                case GameObjectType::CustomRing:
+                case GameObjectType::DashRing:
+                case GameObjectType::GravityDashRing:
+                    border = {0.3f, 1.f, 0.4f, 1.f};
+                    fill = {0.3f, 1.f, 0.4f, 0.08f};
+                    return true;
+                default:
+                    return false;
+            }
+        }
+    }
+
+    void updateHitboxes(PlayLayer* pl) {
+        if (!pl || !pl->m_player1) {
+            return;
+        }
+        if (!cfg::flag("hitboxes")) {
+            if (g_hitNode) {
+                g_hitNode->clear();
+            }
+            return;
+        }
+        attach(pl, g_hitNode, 80);
+        if (!g_hitNode || !pl->m_objects) {
+            return;
+        }
+        g_hitNode->clear();
+
+        float const px = pl->m_player1->getPositionX();
+        float const reach = CCDirector::get()->getWinSize().width * 1.1f;
+
+        for (auto obj : CCArrayExt<GameObject*>(pl->m_objects)) {
+            if (!obj || obj->m_isDisabled || obj->m_isInvisible) {
+                // invisible objects still have hitboxes in the game, only skip disabled ones
+                if (!obj || obj->m_isDisabled) {
+                    continue;
+                }
+            }
+            if (std::abs(obj->getPositionX() - px) > reach) {
+                continue;
+            }
+            ccColor4F fill, border;
+            if (!colorsFor(obj->m_objectType, fill, border)) {
+                continue;
+            }
+
+            if (obj->m_objectRadius > 0.f) {
+                g_hitNode->drawCircle(obj->getPosition(), obj->m_objectRadius, fill, 0.6f, border, 16);
+                continue;
+            }
+            if (obj->m_objectType == GameObjectType::Hazard) {
+                if (auto box = obj->getOrientedBox()) {
+                    CCPoint v[4] = {box->m_corners[0], box->m_corners[1], box->m_corners[2], box->m_corners[3]};
+                    drawQuad(g_hitNode, v, fill, border);
+                    continue;
+                }
+            }
+            drawRectBox(g_hitNode, obj->getObjectRect(), fill, border);
+        }
+
+        // player boxes: outer (red) and the small inner box (green)
+        auto drawPlayer = [&](PlayerObject* p) {
+            if (!p) {
+                return;
+            }
+            drawRectBox(g_hitNode, p->getObjectRect(), {1.f, 0.f, 0.f, 0.1f}, {1.f, 0.1f, 0.1f, 1.f});
+            float inner = p->m_vehicleSize * 9.f;
+            drawRectBox(g_hitNode, p->getObjectRect(inner, inner), {0.f, 1.f, 0.f, 0.1f}, {0.2f, 1.f, 0.2f, 1.f});
+        };
+        drawPlayer(pl->m_player1);
+        if (pl->m_gameState.m_isDualMode) {
+            drawPlayer(pl->m_player2);
+        }
     }
 
     void updateTrail(PlayLayer* pl) {

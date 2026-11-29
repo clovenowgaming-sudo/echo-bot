@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.10.0
+- Show Hitboxes now uses Echo's own drawing (blue solids, red hazards and saws, orange breakables, green orbs / pads / portals, red + green player boxes). The game's debug draw is not used or enabled.
+- New Echo simulator (GdSim): a from-scratch physics simulation of cube and ship movement, blocks, spikes, saws, orbs, pads and gravity / size / speed / cube / ship portals. It runs on its own thread, millions of ticks per second.
+- Path tab: "Sim Search" finds a path in the simulator and saves `<level>-sim`; with "Verify in game" on, the result is replayed in the real game and repaired with the checkpoint search where the two differ.
+- The simulator stops (and says so) at balls, ufos, waves, robots, spiders, dual portals and slopes; the in-game search can continue from there.
+
 ## v2.9.1
 - Show Hitboxes fixed: Echo now hooks the game's debug drawing, forces it on and keeps its node visible.
 - Pathfinder: button state is tracked by Echo instead of read back from the player, and restored consistently after every checkpoint load.
